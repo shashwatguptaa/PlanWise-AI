@@ -80,6 +80,14 @@ def register(body, db, bg):
     return user
 
 
+def erase_account(db, user):
+    from src.calendar.oauth import remove_grants
+
+    remove_grants(db, user.id)
+    db.delete(user)
+    db.commit()
+
+
 def tokens(db, user):
     access = jwt.encode(
         {

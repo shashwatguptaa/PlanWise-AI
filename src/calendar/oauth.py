@@ -206,6 +206,28 @@ def callback(
     return {"connected": True, "message": "Return to PlanWise. You can close this tab."}
 
 
+def remove_grants(db, owner):
+    """Forget both Google integrations even if Google is unreachable."""
+    db.query(Credential).filter_by(user_id=owner, purpose="calendar").delete()
+    db.query(Pending).filter_by(user_id=owner).delete()
+    for model in (Connection, TasksConnection):
+        conn = db.get(model, owner)
+        if conn:
+            revoke_token(conn)
+            db.delete(conn)
+
+
+def revoke_token(conn):
+    try:
+        return google.request(
+            "POST",
+            "https://oauth2.googleapis.com/revoke",
+            data={"token": google.reveal(conn.refresh)},
+        ).is_success
+    except HTTPException:
+        return False
+
+
 @router.delete("/disconnect")
 def disconnect(db: DB, user: User):
     """Remove local credentials and mappings. Existing Google events remain."""
@@ -214,14 +236,7 @@ def disconnect(db: DB, user: User):
     conn = db.get(Connection, user.id)
     revoked = False
     if conn:
-        try:
-            revoked = google.request(
-                "POST",
-                "https://oauth2.googleapis.com/revoke",
-                data={"token": google.reveal(conn.refresh)},
-            ).is_success
-        except HTTPException:
-            pass
+        revoked = revoke_token(conn)
         db.delete(conn)
     db.commit()
     return {"connected": False, "revocation_confirmed": revoked}

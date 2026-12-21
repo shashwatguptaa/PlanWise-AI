@@ -57,8 +57,7 @@ def update_profile(body: dtos.Profile, user: User, db: DB):
 def delete_account(body: dtos.DeleteAccount, user: User, db: DB):
     if not service.password_hash.verify(body.password, user.hash_password):
         raise HTTPException(403, "Incorrect password")
-    db.delete(user)
-    db.commit()
+    service.erase_account(db, user)
 
 
 def require_mail():

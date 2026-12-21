@@ -1743,6 +1743,57 @@ def tg(api, monkeypatch, planning_clock):
     return incoming, sent, "/start " + code
 
 
+def test_private_deletion(tg, planning_clock):
+    from src.telegram.models import Account
+    from src.user.models import UserModel
+    from src.utils.db import LocalSession
+
+    send, sent, _ = tg
+    peer = 992244
+    send("/start", chat=peer)
+    send("/test", chat=peer)
+    with LocalSession() as db:
+        owner = db.query(Account).filter_by(chat=str(peer)).one().owner
+    send("/delete", chat=peer)
+    confirm = sent[-1][2][-1][0][1]
+    send("/start", chat=peer + 1)
+    assert "no longer valid" in send(chat=peer + 1, action=confirm)
+    assert "Cancelled" in send(chat=peer, action="privacy:cancel")
+    assert "no longer valid" in send(chat=peer, action=confirm)
+    send("/delete", chat=peer)
+    confirm = sent[-1][2][-1][0][1]
+    planning_clock(305)
+    assert "no longer valid" in send(chat=peer, action=confirm)
+    send("/delete", chat=peer)
+    assert "was deleted" in send(chat=peer, action=sent[-1][2][-1][0][1])
+    with LocalSession() as db:
+        assert db.get(UserModel, owner) is None
+        assert db.get(Account, owner) is None
+
+
+def test_privacy_linked_account(tg, api, provider):
+    send, sent, link = tg
+    send(link)
+    assert "password" in send("/delete")
+    send("show my tasks")
+    assert api.get("/chat/conversations").json()
+    send(action="privacy:history")
+    confirm = sent[-1][2][-1][0][1]
+    assert "cleared" in send(action=confirm)
+    assert "no longer valid" in send(action=confirm)
+    assert not api.get("/chat/conversations").json()
+    authorize(api)
+    send(action="privacy:google")
+    assert "disconnected" in send(action=sent[-1][2][-1][0][1])
+    assert not api.get("/integrations/google/status").json()["connected"]
+    for password, status in [("wrong", 403), ("testpass123", 204)]:
+        assert (
+            api.request("DELETE", "/user/me", json={"password": password}).status_code
+            == status
+        )
+    assert api.get("/user/me").status_code == 401
+
+
 def test_native_onboarding(tg, monkeypatch):
     send, sent, _ = tg
     monkeypatch.setattr(settings, "ASSISTANT_TRIAL_LIMIT", 4)

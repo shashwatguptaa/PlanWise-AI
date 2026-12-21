@@ -54,7 +54,7 @@ def welcome(user):
             [("📅 My day", "ui:day:0"), ("🎯 My goals", "stats:goals")],
             [("📋 My tasks", "ui:tasks"), ("📊 Analytics", "stats:stats")],
             [("⚙️ Settings", "ui:settings"), ("❓ Help", "nav:help")],
-            [("My access", "nav:access")],
+            [("My access", "nav:access"), ("Privacy & data", "privacy:menu")],
         ],
     )
 
@@ -64,7 +64,7 @@ HELP = {
     "Focus": "Active session · /focus\n\nUse your session number\n/timer start 12\n/timer pause 12\n/timer resume 12\n/timer complete 12",
     "Reports": "Progress · /stats  /daily  /week  /month\nVisuals · /chart  /heatmap\nReview · /patterns  /workload  /insights  /log",
     "Reminders": "Try “Remind me to read tomorrow at 6 PM via Telegram 15 minutes before.”\n\n/test · Send a test in one minute\n/delivery · Recent reminders\n/stop · Silence reminders",
-    "Account": "/calendar · Connect Google Calendar\n/access · Trial and approval\n/verify CODE · Redeem a private code\n/settings · Preferences\n/new · New conversation\n/page 2 · Continue a long reply\n/unlink · Disconnect Telegram and remove queued alerts",
+    "Account": "/privacy - Manage saved data\n/delete - Request account deletion\n/calendar · Connect Google Calendar\n/access · Trial and approval\n/verify CODE · Redeem a private code\n/settings · Preferences\n/new · New conversation\n/page 2 · Continue a long reply\n/unlink · Disconnect Telegram and remove queued alerts",
 }
 
 

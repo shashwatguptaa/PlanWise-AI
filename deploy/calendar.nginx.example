@@ -1,10 +1,20 @@
 # Replace CALENDAR_HOST with the VM's public DNS name.
 limit_req_zone $binary_remote_addr zone=calendar_link:1m rate=10r/m;
 
+# A no-referrer policy can turn a browser form POST's Origin into "null".
+# Keep same-site form verification working without leaking callback codes.
+map $uri $calendar_referrer {
+    default no-referrer;
+    /integrations/google/link same-origin;
+}
+
 server {
     listen 80 default_server;
     server_name CALENDAR_HOST;
     access_log off;
+    location ~ ^/((index|privacy|terms|delete)\.html|mark\.svg|style\.css|theme\.js)?$ {
+        return 301 https://CALENDAR_HOST$uri;
+    }
     location ^~ /.well-known/acme-challenge/ { root /var/www/html; }
     location = /integrations/google/link { return 301 https://CALENDAR_HOST/integrations/google/link; }
     location / { return 404; }
@@ -20,20 +30,27 @@ server {
     access_log off;
     error_log /dev/null;
     client_max_body_size 2k;
-    limit_req zone=calendar_link burst=6 nodelay;
+    root /var/www/planwise;
+    location = / { try_files /index.html =404; }
+    location ~ ^/((index|privacy|terms|delete)\.html|mark\.svg|style\.css|theme\.js)$ {
+        try_files $uri =404;
+    }
     limit_req_status 429;
     add_header Cache-Control "no-store" always;
-    add_header Referrer-Policy no-referrer always;
+    proxy_hide_header Referrer-Policy;
+    add_header Referrer-Policy $calendar_referrer always;
     add_header X-Frame-Options DENY always;
     add_header X-Content-Type-Options nosniff always;
-    add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" always;
+    add_header Content-Security-Policy "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'" always;
     proxy_set_header Host $host;
     proxy_set_header Authorization "";
     location = /integrations/google/link {
+        limit_req zone=calendar_link burst=6 nodelay;
         limit_except GET POST { deny all; }
         proxy_pass http://127.0.0.1:8012/integrations/google/link;
     }
     location = /integrations/google/callback {
+        limit_req zone=calendar_link burst=6 nodelay;
         limit_except GET { deny all; }
         proxy_pass http://127.0.0.1:8012/integrations/google/callback;
     }

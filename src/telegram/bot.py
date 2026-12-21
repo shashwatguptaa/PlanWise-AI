@@ -223,6 +223,11 @@ def process(db, chat, msg, action, now):
         text = ""
     if text == "/start":
         return onboarding.welcome(user)
+    if text in ("/privacy", "/delete") or (action and action.startswith("privacy:")):
+        from src.telegram.privacy import controls
+
+        key = action[8:] if action else ("delete" if text == "/delete" else "menu")
+        return controls(db, a, user, now, key)
     if text == "/calendar":
         from src.calendar.oauth import telegram_link
 
@@ -385,6 +390,9 @@ def process(db, chat, msg, action, now):
             + [
                 "/start",
                 "/access",
+                "/calendar",
+                "/privacy",
+                "/delete",
                 "/code",
                 "/verify",
                 "/help",

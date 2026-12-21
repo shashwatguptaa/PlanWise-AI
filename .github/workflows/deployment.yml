@@ -1,0 +1,39 @@
+name: PlanWise checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: planwise-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies and run the test suite
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
+          ruff check src tests migration main.py deploy
+          python -m pytest -q
+      - name: Start isolated services
+        run: |
+          python deploy/init.py
+          docker compose --env-file .env.production -f compose.deploy.yml --profile telegram config --quiet
+          docker compose --env-file .env.production -f compose.deploy.yml build migrate
+          docker compose --env-file .env.production -f compose.deploy.yml up -d
+          python deploy/check.py
+      - name: Stop CI services
+        if: always() && hashFiles('.env.production') != ''
+        run: docker compose --env-file .env.production -f compose.deploy.yml down

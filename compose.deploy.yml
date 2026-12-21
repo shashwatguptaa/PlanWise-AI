@@ -1,0 +1,68 @@
+name: planwise
+x-app: &app
+  image: ${PLANWISE_IMAGE:-planwise:local}
+  env_file:
+    - path: ${PLANWISE_ENV_FILE:-.env.production}
+      format: raw
+  environment:
+    APP_ENV: production
+    EMBED_TELEGRAM: "false"
+    DB_CONNECTION: sqlite:////data/planwise.db
+    REDIS_URL: redis://redis:6379/0
+  restart: unless-stopped
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  volumes:
+    - database:/data
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  logging:
+    options:
+      max-size: "10m"
+      max-file: "3"
+services:
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["queue:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  migrate:
+    <<: *app
+    build: .
+    restart: "no"
+    depends_on: {}
+    command: ["alembic", "upgrade", "head"]
+  api:
+    <<: *app
+    ports: ["127.0.0.1:${PLANWISE_PORT:-8012}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/live', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+  worker:
+    <<: *app
+    command: ["celery", "-A", "src.adaptive.workers:app", "worker", "--pool=solo", "--loglevel=INFO"]
+  beat:
+    <<: *app
+    volumes: ["schedule:/state"]
+    command: ["celery", "-A", "src.adaptive.workers:app", "beat", "--schedule=/state/celerybeat", "--loglevel=INFO"]
+  telegram:
+    <<: *app
+    profiles: ["telegram"]
+    stop_grace_period: 40s
+    command: ["python", "-m", "deploy.poller"]
+volumes:
+  database:
+  queue:
+  schedule:

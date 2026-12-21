@@ -1,0 +1,30 @@
+# Include in the host nginx http block. Replace the example host and certificate paths.
+limit_req_zone $binary_remote_addr zone=planwise_api:10m rate=5r/s;
+limit_req_zone $binary_remote_addr zone=planwise_accounts:10m rate=10r/m;
+
+server {
+    listen 443 ssl;
+    server_name planner.example.org;
+    ssl_certificate /etc/letsencrypt/live/planner.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/planner.example.org/privkey.pem;
+    client_max_body_size 11m;
+    proxy_read_timeout 120s;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    limit_req_status 429;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options nosniff always;
+    # Exclude query strings containing Google callback codes from access logs.
+    access_log off;
+
+    location ~ ^/(live|ready|health)/?$ { return 404; }
+    location ~ ^/user/(login|register|forgot|reset|verify|send-verification|refresh) {
+        limit_req zone=planwise_accounts burst=5 nodelay;
+        proxy_pass http://127.0.0.1:8012;
+    }
+    location / {
+        limit_req zone=planwise_api burst=15 nodelay;
+        proxy_pass http://127.0.0.1:8012;
+    }
+}

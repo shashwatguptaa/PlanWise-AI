@@ -1,0 +1,461 @@
+"""Private Telegram conversations. Use the same verified actions as the HTTP API."""
+
+import io
+import logging
+import re
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import HTTPException, UploadFile
+from sqlalchemy.exc import IntegrityError
+
+from src.adaptive import revisions
+from src.adaptive.engine import Request, Window
+from src.analytics import telegram as reports
+from src.chat import guardrails, parser
+from src.chat import router as assistant
+from src.planning import service as planning
+from src.planning.availability import preferences
+from src.planning.dtos import Finish, Pause
+from src.task.models import utcnow
+from src.telegram import client, formatting, menus, service
+from src.telegram import dashboard as ui
+from src.telegram.models import Account, Alert, Cursor
+from src.user import access
+from src.user.models import UserModel
+from src.utils.db import LocalSession
+from src.utils.settings import settings
+
+log = logging.getLogger(__name__)
+HELP = """PlanWise is linked. /home opens your dashboard. /chart shows tracked work. /focus opens the active timer. Send /test for a reminder in one minute. Use /today or /week to see your work.
+/tasks lists open tasks. /overdue shows late work. /task 4 opens details.
+/access shows trial usage. /verify CODE unlocks assistant access.
+/new starts a fresh conversation. /settings shows preferences.
+/timer start 12, /timer pause 12, /timer resume 12 or /timer complete 12 controls session #12.
+/stats /daily /month /patterns /workload /insights /goals /heatmap /log
+/move 12 previews a different time. /stop silences alerts. /unlink disconnects this chat.
+Try “Remind me to read tomorrow at 6 PM via Telegram 15 minutes before”. Attach a poster, timetable or syllabus with a caption. Review the preview before confirming."""
+
+
+def reply(db, a, result):
+    a.conversation = result["conversation_id"]
+    now = planning.utc(utcnow()).astimezone(ZoneInfo(preferences(db, a.owner).timezone))
+    data = result.get("data")
+    if (
+        isinstance(data, list)
+        and result["reply"].startswith("Showing ")
+        and "open tasks" in result["reply"]
+    ):
+        db.commit()
+        return ui.workspace(db, a, utcnow())
+    if isinstance(data, dict) and data.get("analytics") is True:
+        db.commit()
+        return ui.Card(result["reply"], [[reports.STATS, ui.HOME]])
+    parts = formatting.blocks(result, now)
+    if isinstance(data, dict) and "preserved_fixed" in data:
+        rows = data["sessions"]
+        moved = sum(r["changed"] and bool(r["before"]) for r in rows)
+        added = sum(not r["before"] for r in rows)
+        kept = len(data["preserved_fixed"]) + len(rows) - moved - added
+        parts.insert(
+            0,
+            f"🔄 Revision #{data['id']}  ·  {moved} moved  ·  {added} new  ·  {kept} kept",
+        )
+        text = present(db, a, parts)
+        buttons = [[("Why these changes?", f"ui:explain:{data['id']}"), ui.HOME]]
+        if data["state"] == "draft" and len(formatting.pages(parts)) == 1:
+            buttons.insert(
+                0,
+                [
+                    ("Accept locally", f"ui:accept:{data['id']}"),
+                    ("Reject", f"ui:reject:{data['id']}"),
+                ],
+            )
+        return ui.Card(text, buttons)
+    return present(db, a, parts)
+
+
+def present(db, a, parts):
+    pages = formatting.pages(parts)
+    options = dict(a.options)
+    if len(pages) > 1:
+        options["pages"] = pages
+    else:
+        options.pop("pages", None)
+    a.options = options
+    db.commit()
+    return page(pages, 1)
+
+
+def page(pages, index):
+    planning.require(
+        isinstance(pages, list) and 1 <= index <= len(pages),
+        "Page unavailable. Request the list again.",
+    )
+    text = pages[index - 1]
+    if len(pages) > 1:
+        text += f"\n\nPage {index}/{len(pages)}"
+        if index < len(pages):
+            text += f" · Next /page {index + 1}"
+    return text
+
+
+def timer(db, a, sid, action, now):
+    body = Pause() if action == "pause" else Finish() if action == "complete" else None
+    planning.transition(db, a.owner, sid, action, now, body)
+    return ui.focus(db, a, now, sid)
+
+
+def move(db, a, sid, now):
+    r = planning.get(db, a.owner, sid)
+    planning.require(
+        r.status == "scheduled" and not r.locked and r.start > now,
+        "Only unlocked future sessions can move.",
+    )
+    result = revisions.preview(
+        db,
+        a.owner,
+        Request(
+            reason=f"Move session #{sid}",
+            unavailable=Window(
+                start=planning.utc(r.start),
+                end=planning.utc(r.end),
+                label="Unavailable for original session",
+            ),
+        ),
+        now,
+    )
+    from src.chat.models import Conversation
+
+    # A fresh conversation avoids overwriting a pending action.
+    conv = Conversation(owner=a.owner, pending={"kind": "revision", "id": result["id"]})
+    db.add(conv)
+    db.flush()
+    return reply(
+        db,
+        a,
+        {
+            "conversation_id": conv.id,
+            "reply": "Review this proposed move. The original slot will be marked unavailable. Reply 'confirm revision' to save locally or 'reject'.",
+            "data": result,
+        },
+    )
+
+
+def callback(db, a, value, now):
+    action, _, key = value.partition(":")
+    row = db.query(Alert).filter_by(key=key, owner=a.owner, status="sent").first()
+    planning.require(
+        row and service.valid(db, a, row), "This control is no longer active."
+    )
+    if action == "dismiss":
+        row.status = "dismissed"
+        db.commit()
+        return "Reminder dismissed."
+    if action == "snooze":
+        due = now + timedelta(minutes=10)
+        if row.session_id:
+            s = planning.get(db, a.owner, row.session_id)
+            planning.require(
+                s.status == "scheduled" and s.end > due,
+                "Session started or ends too soon for snooze.",
+            )
+        planning.require(
+            row.due > now - timedelta(hours=12), "That reminder has expired."
+        )
+        service.put(db, a, row.payload, due, "snooze")
+        row.status = "snoozed"
+        db.commit()
+        return "Reminder snoozed for 10 minutes. The booking time stays the same."
+    planning.require(row.session_id, "This reminder has no work session.")
+    if action == "move":
+        return move(db, a, row.session_id, now)
+    planning.require(
+        action in ("start", "pause", "resume", "complete"), "Unknown timer action."
+    )
+    return timer(db, a, row.session_id, action, now)
+
+
+def voice(info, owner):
+    key = parser.Provider().GROQ_API_KEY.strip()
+    planning.require(key, "Configure Groq for voice transcription.")
+    guardrails.budget(owner)
+    raw = client.download(info)
+    try:
+        response = httpx.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": "Bearer " + key},
+            data={"model": "whisper-large-v3-turbo"},
+            files={"file": ("message.ogg", raw, "audio/ogg")},
+            timeout=35,
+        )
+        response.raise_for_status()
+        transcript = response.json()["text"].strip()
+    except (httpx.HTTPError, KeyError, ValueError):
+        raise HTTPException(502, "Could not transcribe the voice message.") from None
+    guardrails.check_text(transcript)
+    return (
+        "Transcript (no action taken). Check it and send the corrected text as your request.\n\n"
+        + transcript[:3000]
+    )
+
+
+def process(db, chat, msg, action, now):
+    text = msg.get("text", "").strip()
+    if text.startswith("/start "):
+        ok = service.link(db, chat, text.split(maxsplit=1)[1], now)
+        return (
+            HELP
+            if ok
+            else "Invalid, expired or already used link. Request a new link in PlanWise."
+        )
+    a = db.query(Account).filter_by(bot=client.bot_id(), chat=str(chat)).first()
+    if not a:
+        return "Sign in to PlanWise and open the private link from POST /integrations/telegram/connect."
+    if (
+        msg.get("date")
+        and not action
+        and msg["date"] < planning.utc(a.linked).timestamp() - 1
+    ):
+        return "Message predates this connection. Please resend."
+    user = db.get(UserModel, a.owner)
+    admin = (
+        str(chat) == str(settings.TELEGRAM_ADMIN_ID)
+        and user.username == settings.TELEGRAM_ADMIN_USERNAME
+    )
+    if not action and text.split(maxsplit=1)[:1] == ["/code"]:
+        if not admin:
+            return "This command is only available to the PlanWise owner."
+        username = text.partition(" ")[2].strip()
+        if not username or len(username) > 64 or "\n" in username:
+            return "Use /code followed by the exact PlanWise username."
+        code = access.issue(db, username)
+        return f"One-time approval for {username} · expires in 24 hours.\nShare privately with that user only.\n\n/verify {code}"
+    if not action and text == "/access":
+        info = access.status(user)
+        label = (
+            "Approved"
+            if info["approved"]
+            else f"{info['remaining']} of {info['limit']} assistant requests left. Send /verify CODE to unlock."
+        )
+        if admin:
+            label += "\nOwner · /code USERNAME generates a private one-time code."
+        return f"PlanWise · {user.username}\n{label}"
+    if not action and text.split(maxsplit=1)[:1] == ["/verify"]:
+        code = text.partition(" ")[2].strip()
+        if not code:
+            return "Send /verify followed by your private approval code."
+        access.verify(db, user, code)
+        return "Access approved. The trial limit has been removed."
+    if action and action.startswith("stats:"):
+        return reports.card(db, a, now, action[6:])
+    if not action and text in {"/" + cmd for cmd in reports.COMMANDS}:
+        return reports.card(db, a, now, text[1:])
+    if action and action.startswith("ui:"):
+        key = action[3:]
+        if re.fullmatch(
+            r"(start|pause|resume|complete|move|accept|reject):\d{1,10}", key
+        ):
+            verb, number = key.split(":")
+            sid = int(number)
+            if verb == "move":
+                return move(db, a, sid, now)
+            if verb in ("accept", "reject"):
+                from src.chat.models import Conversation
+
+                conv = db.get(Conversation, a.conversation) if a.conversation else None
+                planning.require(
+                    conv
+                    and conv.owner == a.owner
+                    and conv.pending == {"kind": "revision", "id": sid},
+                    "This preview is stale. Review the revision again.",
+                )
+                text = "confirm revision" if verb == "accept" else "reject"
+            else:
+                return timer(db, a, sid, verb, now)
+        elif re.fullmatch(r"extend:\d{1,10}:\d{1,12}", key):
+            _, sid, end = key.split(":")
+            return menus.extend(db, a, int(sid), int(end), now)
+        elif key == "tomorrowplan":
+            text = "plan tomorrow"
+        elif key == "plan":
+            text = "plan my day"
+        else:
+            return menus.menu(db, a, user, now, key)
+    elif action:
+        return callback(db, a, action, now)
+    shortcuts = {
+        "/home": "home",
+        "/start": "home",
+        "good morning": "home",
+        "/today": "day:0",
+        "/tomorrow": "day:1",
+        "/week": "week",
+        "/chart": "chart",
+        "/tasks": "tasks",
+        "/settings": "settings",
+    }
+    if text.lower() in shortcuts:
+        return menus.menu(db, a, user, now, shortcuts[text.lower()])
+    if text == "/focus":
+        from src.planning.availability import sessions
+        from src.planning.models import WorkSession
+
+        row = (
+            sessions(db, a.owner)
+            .filter(WorkSession.status.in_(["running", "paused"]))
+            .order_by(WorkSession.running_since.desc())
+            .first()
+        )
+        planning.require(row, "No active timer. Choose a session from /today.")
+        return ui.focus(db, a, now, row.id)
+    if text == "/help":
+        return HELP
+    if text == "/test":
+        when = now.replace(microsecond=0) + timedelta(minutes=1)
+        item = {
+            "title": "PlanWise delivery test",
+            "start": planning.utc(when).isoformat(),
+            "lead_minutes": [0],
+        }
+        service.queue(db, a.owner, [item], now)
+        db.commit()
+        return "Test reminder queued for one minute from now. Allow another 15 seconds for the worker."
+    if text == "/stop":
+        a.options = {k: v for k, v in a.options.items() if k != "live"}
+        a.enabled = False
+        db.query(Alert).filter_by(owner=a.owner, status="pending").update(
+            {"status": "cancelled"}
+        )
+        db.commit()
+        return "Telegram reminders disabled. Enable them again in PlanWise preferences."
+    if text == "/unlink":
+        service.unlink(db, a.owner)
+        return "Telegram disconnected."
+    if text == "/new":
+        a.conversation = None
+        a.options = {k: v for k, v in a.options.items() if k != "pages"}
+        db.commit()
+        return "Fresh conversation started."
+    if re.fullmatch(r"/task #?\d{1,10}", text):
+        return ui.detail(db, a, now, int(text.split()[1].lstrip("#")))
+    if text in ("/tasks", "/overdue"):
+        action = "overdue" if text == "/overdue" else "list"
+        msg, items = assistant.execute(
+            db, user, None, {"action": action}, planning.utc(now)
+        )
+        return reply(
+            db, a, {"conversation_id": a.conversation, "reply": msg, "data": items}
+        )
+    if re.fullmatch(r"/page \d{1,5}", text):
+        return page(a.options.get("pages", ""), int(text.split()[1]))
+    match = re.fullmatch(r"/timer (start|pause|resume|complete) (\d{1,10})", text)
+    if match:
+        return timer(db, a, int(match[2]), match[1], now)
+    if re.fullmatch(r"/move \d{1,10}", text):
+        return move(db, a, int(text.split()[1]), now)
+    if msg.get("voice"):
+        planning.require(
+            a.options.get("voice"),
+            "Voice is off. Opt in via PlanWise preferences to send audio to Groq.",
+        )
+        with access.request_slot(db, user):
+            return voice(msg["voice"], a.owner)
+    mode = a.options.get("mode", "offline")
+    if msg.get("photo") or msg.get("document"):
+        access.check(user)
+        info = msg["photo"][-1] if msg.get("photo") else msg["document"]
+        name = "photo.jpg" if msg.get("photo") else info.get("file_name", "upload")
+        caption = msg.get("caption") or "show document"
+        if mode == "groq" and len(caption) > 2000:
+            return "Shorten your caption first."
+        data = client.download(info)
+        file = UploadFile(io.BytesIO(data), filename=name)
+        return reply(db, a, assistant.upload(db, user, file, caption, "auto", mode))
+    if not text or len(text) > 2000 or text.startswith("/"):
+        return "Use /help or send a message up to 2,000 characters."
+    req = assistant.Message(message=text, conversation_id=a.conversation, mode=mode)
+    return reply(db, a, assistant.respond(req, db, user))
+
+
+def route(update):
+    cb = update.get("callback_query", {})
+    msg = cb.get("message") or update.get("message", {})
+    sender = cb.get("from") or msg.get("from", {})
+    chat = msg.get("chat", {})
+    if (
+        chat.get("type") != "private"
+        or sender.get("is_bot")
+        or not sender.get("id")
+        or sender["id"] != chat.get("id")
+        or msg.get("forward_origin")
+    ):
+        return
+    if cb:
+        client.api("answerCallbackQuery", callback_query_id=cb["id"])
+        if not cb.get("data"):
+            return
+    try:
+        with LocalSession() as db:
+            text = process(db, chat["id"], msg, cb.get("data"), utcnow())
+            if isinstance(text, ui.Card):
+                menus.display(
+                    db, chat["id"], text, msg.get("message_id") if cb else None
+                )
+                return
+    except HTTPException as exc:
+        text = str(exc.detail)
+    except (ValueError, IntegrityError):
+        text = "Could not use those details. Check the request or try /new."
+    client.send(chat["id"], text)
+
+
+def poll(stop):
+    """One local long-poller. Persist a claim before processing to avoid replaying approvals."""
+    while not stop.is_set():
+        try:
+            token, _ = client.config()
+            if not token:
+                stop.wait(4)
+                continue
+            bot = token.split(":")[0]
+            with LocalSession() as db:
+                cursor = db.get(Cursor, bot)
+                offset = cursor.position if cursor else 0
+            updates = client.api(
+                "getUpdates",
+                token=token,
+                offset=offset,
+                timeout=12,
+                limit=10,
+                allowed_updates=["message", "callback_query"],
+            )
+            if token != client.config()[0]:
+                continue
+            with LocalSession() as db:
+                cursor = db.get(Cursor, bot)
+                if not cursor:
+                    db.add(Cursor(bot=bot, position=0, checked=utcnow()))
+                else:
+                    cursor.checked = utcnow()
+                db.commit()
+            for update in updates:
+                if stop.is_set():
+                    return
+                with LocalSession() as db:
+                    claimed = (
+                        db.query(Cursor)
+                        .filter(
+                            Cursor.bot == bot, Cursor.position <= update["update_id"]
+                        )
+                        .update({"position": update["update_id"] + 1})
+                    )
+                    db.commit()
+                if claimed:
+                    route(update)
+        except Exception as exc:  # noqa: BLE001 - isolate malformed updates without logging secrets
+            log.warning(
+                "Telegram processing failed (%s). Retrying.", type(exc).__name__
+            )
+            stop.wait(5)

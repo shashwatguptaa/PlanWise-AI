@@ -228,10 +228,19 @@ def process(db, chat, msg, action, now):
 
         key = action[8:] if action else ("delete" if text == "/delete" else "menu")
         return controls(db, a, user, now, key)
-    if text == "/calendar":
-        from src.calendar.oauth import telegram_link
+    if text == "/calendar" or action == "calendar:renew":
+        from src.calendar.oauth import Connection, telegram_link
 
-        return telegram_link(db, user)
+        if not action and db.get(Connection, user.id):
+            return ui.Card(
+                "Google Calendar is connected.\nReconnect with the same Google account to keep your event links.",
+                [
+                    [("Reconnect Google Calendar", "calendar:renew")],
+                    [("Disconnect Google", "privacy:google")],
+                    [ui.HOME],
+                ],
+            )
+        return telegram_link(db, user, reconnect=bool(action))
     if text == "/help" or action == "nav:help":
         return onboarding.help_card("")
     if action and action.startswith("help:"):

@@ -117,7 +117,7 @@ The local planner works without a Google account. The integration uses the prima
 
 ### Connect once
 
-1. In [Google Cloud](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), choose a project and enable Google Calendar API. Configure the OAuth consent screen in Google Auth Platform. For an external project in Testing, add your Google account as a test user. Configure the scope `https://www.googleapis.com/auth/calendar.events.owned`.
+1. In [Google Cloud](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), choose a project and enable Google Calendar API. Configure the OAuth consent screen in Google Auth Platform. For an external project in Testing, add your Google account as a test user. Configure `openid` and `https://www.googleapis.com/auth/calendar.events.owned`. PlanWise compares a hash of the Google subject ID when renewing a Calendar connection.
 2. Create a [Web application OAuth client](https://console.cloud.google.com/auth/clients). Register this exact authorized redirect URI, without a trailing slash.
 
    `http://127.0.0.1:8011/integrations/google/callback`
@@ -128,6 +128,7 @@ The local planner works without a Google account. The integration uses the prima
 
 ### Try a calendar round trip
 
+- POST /integrations/google/reconnect starts browser authorization for an existing Calendar connection. Use the same browser and Google account. In Telegram, send /calendar and choose Reconnect Google Calendar. A successful callback updates the existing credentials in place. Cancellation, a mismatched identity or a missing refresh token leaves saved mappings alone. Legacy connections without a stored identity require working credentials and a matching self-organized event owner in the first 250 events on both primary calendars. If proof is unavailable, renewal fails safely. Disconnecting removes local mappings and is separate from renewal.
 - GET /calendar/events?day=2031-01-06 lists the primary calendar for the selected local date. GET /availability and new session bookings consult Google automatically while connected. Declined or transparent events do not block time. A Google outage blocks calendar-dependent bookings until recovery or disconnect.
 - Create a future scheduled session using POST /sessions. PUT /calendar/sessions/{key} publishes its task title and reserved times. Use the session ID, not the task ID. GET /calendar/links lists saved links. Retry the same PUT after a timeout to reconcile the reserved Google event ID.
 - PATCH /calendar/sessions/{key} with `{"start":"2031-01-06T17:00:00+05:30","duration":45}` moves the linked event and updates its title from the task. Substitute a free future time. Stale versions and conflicting moves return 409.

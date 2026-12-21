@@ -8,6 +8,7 @@ class Connection(Base):
     user_id = Column(
         Integer, ForeignKey("user_table.id", ondelete="CASCADE"), primary_key=True
     )
+    subject_hash = Column(String(64))
     refresh = Column(Text, nullable=False)
     access = Column(Text, nullable=False)
     expires = Column(DateTime, nullable=False)

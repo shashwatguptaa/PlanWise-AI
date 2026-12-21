@@ -393,6 +393,8 @@ def provider(monkeypatch):
     state = {"events": {}, "inserts": 0, "tokens": 0}
 
     def send(method, url, **kwargs):
+        if url.endswith("/userinfo"):
+            return httpx.Response(200, json={"sub": state.get("subject", "original")})
         if url.endswith("/token"):
             state["tokens"] += 1
             return httpx.Response(
@@ -413,6 +415,8 @@ def provider(monkeypatch):
             raise httpx.ConnectError("offline")
         if url == google.API and method == "GET":
             params = kwargs["params"]
+            if params.get("fields") == "items(organizer(self,email))":
+                return httpx.Response(200, json={"items": state["owners"].pop(0)})
             assert params["singleEvents"] == "true"
             if "pageToken" not in params:
                 return httpx.Response(200, json={"nextPageToken": "second"})
@@ -484,6 +488,92 @@ def test_telegram_calendar_link(api, tg, provider, monkeypatch):
     assert browser.get(callback).json()["connected"]
     assert api.get(path + "/status").json()["connected"]
     assert "is connected" in send("/calendar")
+    code = send(action="calendar:renew").split("Private code \u00b7 ")[1].split()[0]
+    response = submit(code)
+    assert response.status_code == 303
+    assert submit(code).status_code == 401
+    state = parse_qs(urlsplit(response.headers["location"]).query)["state"][0]
+    assert state.startswith("renew.")
+    assert browser.get(path + "/callback?code=demo&state=" + state).json()["connected"]
+
+
+def test_calendar_reconnect(api, clock, provider):
+    from urllib.parse import parse_qs, urlsplit
+
+    from src.calendar.models import Activity
+    from src.utils.db import LocalSession
+
+    base = "/integrations/google"
+
+    def start():
+        url = api.post(base + "/reconnect").json()["authorization_url"]
+        query = parse_qs(urlsplit(url).query)
+        assert "openid" in query["scope"][0].split()
+        return base + "/callback?state=" + query["state"][0]
+
+    def snapshot():
+        with engine.connect() as c:
+            return [
+                c.execute(text("SELECT * FROM " + t)).all()
+                for t in (
+                    "calendar_integrations",
+                    "calendar_events",
+                    "calendar_activities",
+                )
+            ]
+
+    assert api.post(base + "/reconnect").status_code == 409
+    authorize(api)
+    assert api.put("/calendar" + book(api, add(api), "12:00")).status_code == 200
+    with LocalSession() as db:
+        owner = api.get("/user/me").json()["id"]
+        db.add(Activity(owner=owner, event_id="saved", etag="v1", details={}))
+        db.commit()
+    before = snapshot()
+    assert all(before)
+    assert api.get(start()).status_code == 400
+    provider["subject"] = "other"
+    assert api.get(start() + "&code=demo").status_code == 409
+    assert snapshot() == before
+    provider["subject"] = "original"
+    url = start() + "&code=demo"
+    assert api.get(url).status_code == 200
+    assert api.get(url).status_code == 400
+    after = snapshot()
+    assert [r[0] for r in before[0] if r not in after[0]] == [owner]
+    assert before[1:] == after[1:]
+    assert provider["inserts"] == 1
+    stale = start()
+    api.delete(base + "/disconnect")
+    assert api.get(stale + "&code=demo").status_code == 400
+    assert not api.get(base + "/status").json()["connected"]
+
+
+def test_legacy_calendar_reconnect(api, provider):
+    from urllib.parse import parse_qs, urlsplit
+
+    authorize(api)
+    owner = api.get("/user/me").json()["id"]
+    with engine.begin() as c:
+        c.execute(
+            text(
+                "UPDATE calendar_integrations SET subject_hash=NULL WHERE user_id=:id"
+            ),
+            {"id": owner},
+        )
+
+    def renew(items):
+        provider["owners"] = items
+        url = api.post("/integrations/google/reconnect").json()["authorization_url"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        return api.get("/integrations/google/callback?code=demo&state=" + state)
+
+    original = [{"organizer": {"self": True, "email": "one@example.org"}}]
+    other = [{"organizer": {"self": True, "email": "two@example.org"}}]
+    assert renew([[]]).status_code == 409
+    assert renew([original, other]).status_code == 409
+    assert renew([original, original]).status_code == 200
+    assert renew([]).status_code == 200
 
 
 def test_google_off(api, monkeypatch):

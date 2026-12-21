@@ -2762,3 +2762,67 @@ def test_telegram_admin_approval(api, tg, monkeypatch):
     assert api.get("/user/access").json()["used"] == 0
     assert "already approved" in send(cmd)
     assert api.post("/chat/message", json={"message": code}).status_code == 422
+
+
+def test_calendar_browser_feedback(api, tg, provider, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from src.telegram import client
+
+    send, _, link = tg
+    send(link)
+    messages = []
+
+    def record(method, **body):
+        if method == "sendMessage":
+            messages.append(body)
+
+    monkeypatch.setattr(client, "api", record)
+    base = "/integrations/google"
+    html = {"accept": "text/html"}
+    assert "prefers-color-scheme" in api.get(base + "/link").text
+    assert (
+        "fresh link"
+        in api.post(base + "/link", headers=html, data={"code": "bad"}).text
+    )
+
+    def start(route):
+        url = api.post(base + route).json()["authorization_url"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        return base + "/callback?state=" + state
+
+    assert "cancelled" in api.get(start("/connect"), headers=html).text
+    assert not messages
+    path = start("/connect") + "&code=demo"
+    result = api.get(path, headers=html)
+    assert "Google Calendar connected" in result.text
+    assert "Return to Telegram" in result.text
+    assert "Already completed" in api.get(path, headers=html).text
+    assert TestClient(app).get(path, headers=html).status_code == 400
+    assert len(messages) == 1
+    assert (
+        messages[0]["reply_markup"]["inline_keyboard"][0][1]["callback_data"]
+        == "ui:home"
+    )
+    provider["subject"] = "different"
+    assert (
+        "original Google account"
+        in api.get(start("/reconnect") + "&code=demo", headers=html).text
+    )
+    assert len(messages) == 1
+    provider["subject"] = "original"
+    assert (
+        "reconnected" in api.get(start("/reconnect") + "&code=demo", headers=html).text
+    )
+    assert len(messages) == 2
+    assert "reconnected" in messages[-1]["text"]
+
+    def unavailable(*args, **kwargs):
+        from fastapi import HTTPException
+
+        raise HTTPException(502, "offline")
+
+    monkeypatch.setattr(client, "api", unavailable)
+    assert (
+        "reconnected" in api.get(start("/reconnect") + "&code=demo", headers=html).text
+    )

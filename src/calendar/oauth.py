@@ -4,10 +4,11 @@ import secrets
 from datetime import timedelta
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, HTTPException, Request, Response
+from cryptography.fernet import InvalidToken
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 
-from src.calendar import google
+from src.calendar import confirmation, google
 from src.calendar.models import Connection, Pending, TasksConnection
 from src.planning.router import DB, User
 from src.task.controller import lock
@@ -51,26 +52,34 @@ def telegram_link(db, user, reconnect=False):
 
 @router.get("/link", response_class=HTMLResponse, include_in_schema=False)
 def link_page():
-    return """<!doctype html><html lang="en"><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Connect Google Calendar · PlanWise</title>
-    <style>body{font:17px/1.55 system-ui;color:#122839;background:#f0f6f7;margin:0}
-    main{max-width:26rem;margin:8vh auto;padding:2rem;background:white;border-radius:20px}
-    input,button{font:inherit;padding:.8rem;width:100%;box-sizing:border-box;border-radius:9px;
-    border:1px solid #789;margin:.5rem 0}button{background:#076454;color:white;cursor:pointer}
-    strong{color:#076454}h1{line-height:1.15}</style><main><strong>PlanWise AI</strong>
-    <h1>Connect Google Calendar</h1>
-    <p>Send /calendar in your private PlanWise chat. Only use a code you requested yourself.</p>
-    <form method="post"><label>One-time code<input name="code" required maxlength="16"
-    autocomplete="off" pattern="[a-fA-F0-9]{16}"></label>
-    <button>Continue to Google</button></form>
-    <p>Google will ask for permission to view and edit events on calendars you own.</p></main></html>"""
+    return confirmation.page(
+        "Connect Google Calendar",
+        "Send /calendar in your private PlanWise chat. Enter only a code you requested yourself.",
+        form=True,
+    )
+
+
+def browser_page(request):
+    return "text/html" in request.headers.get("accept", "")
 
 
 @router.post("/link", include_in_schema=False)
-def link_browser(
-    request: Request, response: Response, db: DB, code: str = Form(max_length=16)
-):
+def link_browser(request: Request, response: Response, db: DB, code: str = Form("")):
+    try:
+        if len(code.strip()) != 16:
+            raise HTTPException(401, "Invalid or expired code")
+        return start_link(request, response, db, code)
+    except HTTPException as exc:
+        if not browser_page(request):
+            raise
+        return confirmation.page(
+            "Try a fresh link",
+            "Send /calendar in Telegram and open the latest link in your browser. Use the new code within 10 minutes.",
+            exc.status_code,
+        )
+
+
+def start_link(request, response, db, code):
     origin = settings.GOOGLE_REDIRECT_URI.split("/integrations/")[0]
     if request.headers.get("origin") != origin:
         raise HTTPException(403, "Open the Calendar link from PlanWise.")
@@ -191,10 +200,79 @@ def begin(db, user, response, tasks_only, reconnect=False):
     }
 
 
+RECEIPT = "planwise_calendar_done"
+
+
+def completed(request, state):
+    receipt = request.cookies.get(RECEIPT, "")
+    if not receipt or not state:
+        return False
+    try:
+        return (
+            google.cipher().decrypt(receipt.encode(), ttl=600) == digest(state).encode()
+        )
+    except InvalidToken:
+        return False
+
+
 @router.get("/callback", include_in_schema=False)
 def callback(
-    db: DB, request: Request, response: Response, state: str = "", code: str = ""
+    db: DB,
+    request: Request,
+    response: Response,
+    background: BackgroundTasks,
+    state: str = "",
+    code: str = "",
 ):
+    html = browser_page(request) and not state.startswith("tasks.")
+    if html and completed(request, state):
+        return confirmation.page(
+            "Already completed",
+            "This Google Calendar sign-in already succeeded. Check /calendar in Telegram for your current status.",
+        )
+    try:
+        owner, tasks_only, renew = finish(db, request, state, code)
+    except HTTPException as exc:
+        if not html:
+            raise
+        title = "Could not connect"
+        detail = "Send /calendar in Telegram to try again."
+        if exc.detail == "Google authorization cancelled":
+            title = "Sign-in cancelled"
+        elif exc.status_code == 400:
+            title = "This link is no longer active"
+            detail = "Check /calendar in Telegram first. If needed, request a new code and finish sign-in in the same browser within 10 minutes."
+        elif exc.status_code in (403, 409):
+            detail = str(exc.detail) + " Return to Telegram and use /calendar."
+        return confirmation.page(title, detail, exc.status_code)
+
+    if not tasks_only:
+        background.add_task(confirmation.notify, owner, renew)
+    target = response
+    if html:
+        target = confirmation.page(
+            "Google Calendar reconnected" if renew else "Google Calendar connected",
+            "Your existing event links are intact. You can close this tab."
+            if renew
+            else "You can now plan around busy times and add events from Telegram.",
+        )
+        target.set_cookie(
+            RECEIPT,
+            google.seal(digest(state)),
+            max_age=600,
+            httponly=True,
+            secure=settings.GOOGLE_REDIRECT_URI.startswith("https:"),
+            samesite="lax",
+            path="/integrations/google/callback",
+        )
+    target.delete_cookie(COOKIE, path="/integrations/google")
+    target.headers["Cache-Control"] = "no-store"
+    if html:
+        return target
+    return {"connected": True, "message": "Return to PlanWise. You can close this tab."}
+
+
+def finish(db, request, state, code):
     query = db.query(Pending).filter(
         Pending.state == digest(state),
         Pending.browser == digest(request.cookies.get(COOKIE, "")),
@@ -255,10 +333,7 @@ def callback(
     google.cache(conn, data)
     db.add(conn)
     db.commit()
-    response.delete_cookie(COOKIE, path="/integrations/google")
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    return {"connected": True, "message": "Return to PlanWise. You can close this tab."}
+    return owner, tasks_only, renew
 
 
 def google_subject(access):

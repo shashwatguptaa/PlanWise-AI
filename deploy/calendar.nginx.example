@@ -1,0 +1,41 @@
+# Replace CALENDAR_HOST with the VM's public DNS name.
+limit_req_zone $binary_remote_addr zone=calendar_link:1m rate=10r/m;
+
+server {
+    listen 80 default_server;
+    server_name CALENDAR_HOST;
+    access_log off;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/html; }
+    location = /integrations/google/link { return 301 https://CALENDAR_HOST/integrations/google/link; }
+    location / { return 404; }
+}
+
+server {
+    listen 443 ssl default_server;
+    server_name CALENDAR_HOST;
+    ssl_certificate /etc/letsencrypt/live/CALENDAR_HOST/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/CALENDAR_HOST/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    if ($host != CALENDAR_HOST) { return 404; }
+    access_log off;
+    error_log /dev/null;
+    client_max_body_size 2k;
+    limit_req zone=calendar_link burst=6 nodelay;
+    limit_req_status 429;
+    add_header Cache-Control "no-store" always;
+    add_header Referrer-Policy no-referrer always;
+    add_header X-Frame-Options DENY always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" always;
+    proxy_set_header Host $host;
+    proxy_set_header Authorization "";
+    location = /integrations/google/link {
+        limit_except GET POST { deny all; }
+        proxy_pass http://127.0.0.1:8012/integrations/google/link;
+    }
+    location = /integrations/google/callback {
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:8012/integrations/google/callback;
+    }
+    location / { return 404; }
+}

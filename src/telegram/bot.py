@@ -223,6 +223,10 @@ def process(db, chat, msg, action, now):
         text = ""
     if text == "/start":
         return onboarding.welcome(user)
+    if text == "/calendar":
+        from src.calendar.oauth import telegram_link
+
+        return telegram_link(db, user)
     if text == "/help" or action == "nav:help":
         return onboarding.help_card("")
     if action and action.startswith("help:"):

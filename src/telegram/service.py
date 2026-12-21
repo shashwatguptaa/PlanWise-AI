@@ -50,7 +50,12 @@ def link(db, chat, code, now):
 
 
 def unlink(db, owner):
+    from src.calendar.models import Pending
+    from src.user.models import Credential
+
     tasks.lock(db, owner)
+    db.query(Credential).filter_by(user_id=owner, purpose="calendar").delete()
+    db.query(Pending).filter_by(user_id=owner).delete()
     db.query(Alert).filter_by(owner=owner).delete()
     db.query(Account).filter_by(owner=owner).delete()
     db.commit()

@@ -4,17 +4,74 @@ import secrets
 from datetime import timedelta
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Form, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
 
 from src.calendar import google
 from src.calendar.models import Connection, Pending, TasksConnection
 from src.planning.router import DB, User
 from src.task.controller import lock
 from src.task.models import utcnow
+from src.user.controller import consume
+from src.user.models import Credential
 from src.utils.settings import settings
 
 router = APIRouter(prefix="/integrations/google", tags=["Google Calendar"])
 COOKIE = "planwise_oauth"
+
+
+def telegram_link(db, user):
+    if not google.configured():
+        return "Google Calendar setup is still in progress."
+    if db.get(Connection, user.id):
+        return "Google Calendar is connected."
+    code = secrets.token_hex(8).upper()
+    db.query(Credential).filter_by(user_id=user.id, purpose="calendar").delete()
+    db.add(
+        Credential(
+            user_id=user.id,
+            purpose="calendar",
+            digest=digest(code),
+            expires=utcnow() + timedelta(minutes=10),
+        )
+    )
+    db.commit()
+    url = settings.GOOGLE_REDIRECT_URI.rsplit("/", 1)[0] + "/link"
+    return (
+        f"📅 Connect Google Calendar\n\nOpen in your browser\n{url}\n\n"
+        f"Private code · {code}\nExpires in 10 minutes. Never share this code."
+    )
+
+
+@router.get("/link", response_class=HTMLResponse, include_in_schema=False)
+def link_page():
+    return """<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Connect Google Calendar · PlanWise</title>
+    <style>body{font:17px/1.55 system-ui;color:#122839;background:#f0f6f7;margin:0}
+    main{max-width:26rem;margin:8vh auto;padding:2rem;background:white;border-radius:20px}
+    input,button{font:inherit;padding:.8rem;width:100%;box-sizing:border-box;border-radius:9px;
+    border:1px solid #789;margin:.5rem 0}button{background:#076454;color:white;cursor:pointer}
+    strong{color:#076454}h1{line-height:1.15}</style><main><strong>PlanWise AI</strong>
+    <h1>Connect Google Calendar</h1>
+    <p>Send /calendar in your private PlanWise chat. Only use a code you requested yourself.</p>
+    <form method="post"><label>One-time code<input name="code" required maxlength="16"
+    autocomplete="off" pattern="[a-fA-F0-9]{16}"></label>
+    <button>Continue to Google</button></form>
+    <p>Google will ask for permission to view and edit events on calendars you own.</p></main></html>"""
+
+
+@router.post("/link", include_in_schema=False)
+def link_browser(
+    request: Request, response: Response, db: DB, code: str = Form(max_length=16)
+):
+    origin = settings.GOOGLE_REDIRECT_URI.split("/integrations/")[0]
+    if request.headers.get("origin") != origin:
+        raise HTTPException(403, "Open the Calendar link from PlanWise.")
+    user = consume(db, code.strip().upper(), "calendar")
+    result = begin(db, user, response, False)
+    response.status_code = 303
+    response.headers["Location"] = result["authorization_url"]
 
 
 def digest(value):

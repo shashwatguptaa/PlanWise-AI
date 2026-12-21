@@ -455,6 +455,37 @@ def authorize(api):
     assert api.get(path).status_code == 400
 
 
+def test_telegram_calendar_link(api, tg, provider, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    origin = "https://planner.example.org"
+    path = "/integrations/google"
+    monkeypatch.setattr(settings, "GOOGLE_REDIRECT_URI", origin + path + "/callback")
+    send, _, link = tg
+    send(link)
+    browser = TestClient(app, base_url=origin, follow_redirects=False)
+    assert browser.get(path + "/link").status_code == 200
+
+    def submit(code, source=origin):
+        return browser.post(
+            path + "/link", headers={"origin": source}, data={"code": code}
+        )
+
+    old = send("/calendar").split("Private code · ")[1].split()[0]
+    code = send("/calendar").split("Private code · ")[1].split()[0]
+    assert submit(old).status_code == 401
+    assert submit(code, "https://invalid.example").status_code == 403
+    response = submit(code)
+    assert response.status_code == 303
+    assert submit(code).status_code == 401
+    state = parse_qs(urlsplit(response.headers["location"]).query)["state"][0]
+    callback = path + "/callback?code=demo&state=" + state
+    assert TestClient(app).get(callback).status_code == 400
+    assert browser.get(callback).json()["connected"]
+    assert api.get(path + "/status").json()["connected"]
+    assert "is connected" in send("/calendar")
+
+
 def test_google_off(api, monkeypatch):
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "")
     assert api.post("/integrations/google/connect").status_code == 503

@@ -12,7 +12,7 @@ server {
     listen 80 default_server;
     server_name CALENDAR_HOST;
     access_log off;
-    location ~ ^/((index|privacy|terms|delete)\.html|mark\.svg|style\.css|theme\.js)?$ {
+    location ~ ^/((index|privacy|terms|delete)\.html|mark\.svg|style\.css)?$ {
         return 301 https://CALENDAR_HOST$uri;
     }
     location ^~ /.well-known/acme-challenge/ { root /var/www/html; }
@@ -32,7 +32,7 @@ server {
     client_max_body_size 2k;
     root /var/www/planwise;
     location = / { try_files /index.html =404; }
-    location ~ ^/((index|privacy|terms|delete)\.html|mark\.svg|style\.css|theme\.js)$ {
+    location ~ ^/((index|privacy|terms|delete)\.html|mark\.svg|style\.css)$ {
         try_files $uri =404;
     }
     limit_req_status 429;
@@ -41,7 +41,7 @@ server {
     add_header Referrer-Policy $calendar_referrer always;
     add_header X-Frame-Options DENY always;
     add_header X-Content-Type-Options nosniff always;
-    add_header Content-Security-Policy "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'" always;
+    add_header Content-Security-Policy "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'" always;
     proxy_set_header Host $host;
     proxy_set_header Authorization "";
     location = /integrations/google/link {

@@ -16,6 +16,17 @@ from src.telegram.models import Account
 
 
 def menu(db, a, user, now, key):
+    if key in ("groq", "offline", "resumealerts"):
+        if key == "resumealerts":
+            a.enabled = True
+        else:
+            if key == "groq":
+                from src.chat.parser import Provider
+
+                planning.require(Provider().GROQ_API_KEY, "Groq is not configured.")
+            a.options = {**a.options, "mode": key}
+        db.commit()
+        return ui.settings(a)
     action, *args = key.split(":")
     if action in ("style", "toggle") and len(args) != 1:
         raise ValueError

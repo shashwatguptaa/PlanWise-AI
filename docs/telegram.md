@@ -2,7 +2,25 @@
 
 For local development, use a dedicated bot, one PlanWise API process and the existing Celery worker. No public endpoint or tunnel is needed. WhatsApp credentials are optional.
 
-## Link your first account
+## Telegram onboarding
+
+New users can send /start in private chat. PlanWise creates a Telegram-only
+account without an email or password. /access shows the generated username
+for approval. Reconnecting the same native identity after /unlink preserves
+tasks and trial usage. Existing web users should use their private link first
+to avoid creating a separate account. Accounts are never merged by display name.
+
+The configured owner uses the web link below. Both the Telegram ID and PlanWise
+username must match. /access opens the approval controls. Give the selected user
+their one-time code privately. They redeem it with /verify followed by the code.
+Owner approval removes the assistant trial cap only. Provider rate limits remain.
+
+/help groups commands by topic. /settings switches between offline and Groq
+chat and can re-enable alerts. /delivery shows five recent reminders. Accepted
+means Telegram acknowledged the message. Device notification banners depend
+on chat and phone settings. /test queues a Telegram-only reminder after one minute.
+
+## Link an existing web account
 
 1. Open [@BotFather](https://t.me/BotFather) in Telegram. Send /newbot, enter a display name such as PlanWise AI, and choose an available username ending in bot. Keep the token and the link below private.
 2. Open PowerShell in the project directory. Run the following command and paste the token at the hidden prompt. Press Enter even if the screen remains blank.

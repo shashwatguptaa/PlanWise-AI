@@ -72,8 +72,6 @@ def session():
 def tick():
     from src.adaptive.models import Notice
     from src.task.models import utcnow
-
-    redis().set("planwise:last_tick", str(time.time()), ex=120)
     from src.telegram import client, service
     from src.telegram.models import Alert
 
@@ -94,6 +92,8 @@ def tick():
             .limit(100)
         ):
             send.delay(key)
+    # Only a completed scan counts as healthy.
+    redis().set("planwise:last_tick", str(time.time()), ex=120)
 
 
 @app.task(name="planwise.send")

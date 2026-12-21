@@ -4,6 +4,7 @@ import io
 import logging
 import re
 from datetime import timedelta
+from difflib import get_close_matches
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -19,7 +20,7 @@ from src.planning import service as planning
 from src.planning.availability import preferences
 from src.planning.dtos import Finish, Pause
 from src.task.models import utcnow
-from src.telegram import client, formatting, menus, service
+from src.telegram import client, formatting, menus, onboarding, service
 from src.telegram import dashboard as ui
 from src.telegram.models import Account, Alert, Cursor
 from src.user import access
@@ -28,14 +29,6 @@ from src.utils.db import LocalSession
 from src.utils.settings import settings
 
 log = logging.getLogger(__name__)
-HELP = """PlanWise is linked. /home opens your dashboard. /chart shows tracked work. /focus opens the active timer. Send /test for a reminder in one minute. Use /today or /week to see your work.
-/tasks lists open tasks. /overdue shows late work. /task 4 opens details.
-/access shows trial usage. /verify CODE unlocks assistant access.
-/new starts a fresh conversation. /settings shows preferences.
-/timer start 12, /timer pause 12, /timer resume 12 or /timer complete 12 controls session #12.
-/stats /daily /month /patterns /workload /insights /goals /heatmap /log
-/move 12 previews a different time. /stop silences alerts. /unlink disconnects this chat.
-Try “Remind me to read tomorrow at 6 PM via Telegram 15 minutes before”. Attach a poster, timetable or syllabus with a caption. Review the preview before confirming."""
 
 
 def reply(db, a, result):
@@ -203,16 +196,21 @@ def voice(info, owner):
 
 def process(db, chat, msg, action, now):
     text = msg.get("text", "").strip()
-    if text.startswith("/start "):
-        ok = service.link(db, chat, text.split(maxsplit=1)[1], now)
-        return (
-            HELP
-            if ok
-            else "Invalid, expired or already used link. Request a new link in PlanWise."
-        )
+    if not action and text.startswith("/start "):
+        if not service.link(db, chat, text.split(maxsplit=1)[1], now):
+            return (
+                "Invalid, expired or already used link. Request a new link in PlanWise."
+            )
+        text = "/start"
     a = db.query(Account).filter_by(bot=client.bot_id(), chat=str(chat)).first()
+    if not a and not action and text == "/start":
+        if chat == settings.TELEGRAM_ADMIN_ID:
+            return "Owner account: sign in to PlanWise and use your private link."
+        a = onboarding.register(db, chat, msg.get("from", {}), now)
     if not a:
-        return "Sign in to PlanWise and open the private link from POST /integrations/telegram/connect."
+        return (
+            "Sign in with /start or open your existing PlanWise account's private link."
+        )
     if (
         msg.get("date")
         and not action
@@ -220,32 +218,34 @@ def process(db, chat, msg, action, now):
     ):
         return "Message predates this connection. Please resend."
     user = db.get(UserModel, a.owner)
-    admin = (
-        str(chat) == str(settings.TELEGRAM_ADMIN_ID)
-        and user.username == settings.TELEGRAM_ADMIN_USERNAME
-    )
+    admin = onboarding.approve_owner(db, a, user)
+    if action:
+        text = ""
+    if text == "/start":
+        return onboarding.welcome(user)
+    if text == "/help" or action == "nav:help":
+        return onboarding.help_card("")
+    if action and action.startswith("help:"):
+        return onboarding.help_card(action[5:])
+    if text == "/delivery" or action == "nav:delivery":
+        return onboarding.delivery(db, a, now)
+    if text == "/access" or action == "nav:access":
+        return onboarding.access_card(user, admin)
+    if action and action.startswith("admin:"):
+        if not admin:
+            return "Only the PlanWise owner can manage approvals."
+        return onboarding.admin_card(db, action)
     if not action and text.split(maxsplit=1)[:1] == ["/code"]:
         if not admin:
             return "This command is only available to the PlanWise owner."
         username = text.partition(" ")[2].strip()
         if not username or len(username) > 64 or "\n" in username:
             return "Use /code followed by the exact PlanWise username."
-        code = access.issue(db, username)
-        return f"One-time approval for {username} · expires in 24 hours.\nShare privately with that user only.\n\n/verify {code}"
-    if not action and text == "/access":
-        info = access.status(user)
-        label = (
-            "Approved"
-            if info["approved"]
-            else f"{info['remaining']} of {info['limit']} assistant requests left. Send /verify CODE to unlock."
-        )
-        if admin:
-            label += "\nOwner · /code USERNAME generates a private one-time code."
-        return f"PlanWise · {user.username}\n{label}"
+        return onboarding.issue(db, username)
     if not action and text.split(maxsplit=1)[:1] == ["/verify"]:
         code = text.partition(" ")[2].strip()
-        if not code:
-            return "Send /verify followed by your private approval code."
+        if not code.upper().startswith("PW-"):
+            return "Use /verify with the private PW- code, not a username. Check /access for details."
         access.verify(db, user, code)
         return "Access approved. The trial limit has been removed."
     if action and action.startswith("stats:"):
@@ -287,7 +287,6 @@ def process(db, chat, msg, action, now):
         return callback(db, a, action, now)
     shortcuts = {
         "/home": "home",
-        "/start": "home",
         "good morning": "home",
         "/today": "day:0",
         "/tomorrow": "day:1",
@@ -310,8 +309,6 @@ def process(db, chat, msg, action, now):
         )
         planning.require(row, "No active timer. Choose a session from /today.")
         return ui.focus(db, a, now, row.id)
-    if text == "/help":
-        return HELP
     if text == "/test":
         when = now.replace(microsecond=0) + timedelta(minutes=1)
         item = {
@@ -321,7 +318,11 @@ def process(db, chat, msg, action, now):
         }
         service.queue(db, a.owner, [item], now)
         db.commit()
-        return "Test reminder queued for one minute from now. Allow another 15 seconds for the worker."
+        due = ui.local(db, a, when)
+        return ui.Card(
+            f"🔔 Test queued · Telegram only\nDue {due:%I:%M %p} ({due.tzinfo}) · allow 15 seconds for processing.",
+            [[("Check delivery", "nav:delivery")]],
+        )
     if text == "/stop":
         a.options = {k: v for k, v in a.options.items() if k != "live"}
         a.enabled = False
@@ -373,6 +374,32 @@ def process(db, chat, msg, action, now):
         data = client.download(info)
         file = UploadFile(io.BytesIO(data), filename=name)
         return reply(db, a, assistant.upload(db, user, file, caption, "auto", mode))
+    if text.startswith("/"):
+        commands = (
+            list(shortcuts)
+            + ["/" + c for c in reports.COMMANDS]
+            + [
+                "/start",
+                "/access",
+                "/code",
+                "/verify",
+                "/help",
+                "/test",
+                "/delivery",
+                "/stop",
+                "/unlink",
+                "/new",
+                "/focus",
+                "/overdue",
+                "/task",
+                "/page",
+                "/timer",
+                "/move",
+            ]
+        )
+        match = get_close_matches(text.split()[0].lower(), commands, n=1, cutoff=0.7)
+        if match:
+            return f"Did you mean {match[0]}? See /help for examples."
     if not text or len(text) > 2000 or text.startswith("/"):
         return "Use /help or send a message up to 2,000 characters."
     req = assistant.Message(message=text, conversation_id=a.conversation, mode=mode)
@@ -413,6 +440,15 @@ def route(update):
 
 def poll(stop):
     """One local long-poller. Persist a claim before processing to avoid replaying approvals."""
+    if settings.TELEGRAM_ADMIN_ID and client.bot_id():
+        with LocalSession() as db:
+            owner = (
+                db.query(Account)
+                .filter_by(bot=client.bot_id(), chat=str(settings.TELEGRAM_ADMIN_ID))
+                .first()
+            )
+            if owner:
+                onboarding.approve_owner(db, owner, db.get(UserModel, owner.owner))
     while not stop.is_set():
         try:
             token, _ = client.config()

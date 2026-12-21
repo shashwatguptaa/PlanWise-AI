@@ -52,11 +52,11 @@ services:
       start_period: 30s
   worker:
     <<: *app
-    command: ["celery", "-A", "src.adaptive.workers:app", "worker", "--pool=solo", "--loglevel=INFO"]
+    command: ["python", "-m", "celery", "-A", "src.adaptive.workers:app", "worker", "--pool=solo", "--loglevel=INFO"]
   beat:
     <<: *app
     volumes: ["schedule:/state"]
-    command: ["celery", "-A", "src.adaptive.workers:app", "beat", "--schedule=/state/celerybeat", "--loglevel=INFO"]
+    command: ["python", "-m", "celery", "-A", "src.adaptive.workers:app", "beat", "--schedule=/state/celerybeat", "--loglevel=INFO"]
   telegram:
     <<: *app
     profiles: ["telegram"]

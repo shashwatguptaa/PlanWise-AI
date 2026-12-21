@@ -9,6 +9,7 @@ class UserModel(Base):
     name = Column(String(120), nullable=False)
     username = Column(String(64), nullable=False, unique=True)
     hash_password = Column(String(255), nullable=False)
+    telegram_identity = Column(String(64), unique=True, index=True)
     email = Column(String(254), unique=True)
     verified = Column(Boolean, nullable=False, default=False)
     assistant_approved = Column(

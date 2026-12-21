@@ -397,9 +397,16 @@ def focus(db, a, now, sid):
 
 def settings(a):
     text = f"Preferences\n\nResponse style · {style(a).title()}\nReminders · {'On' if a.enabled else 'Off'}\nReports at {a.options.get('hour', 8):02}:00 local time\nChat · {a.options.get('mode', 'offline')}"
+    mode = (
+        ("Use offline chat", "ui:offline")
+        if a.options.get("mode") == "groq"
+        else ("Send planning requests to Groq", "ui:groq")
+    )
     return Card(
         text,
         [
+            [mode],
+            *([] if a.enabled else [[("Enable reminders", "ui:resumealerts")]]),
             [(s.title(), f"ui:style:{s}") for s in STYLES],
             [
                 (f"{k.title()} {'✓' if a.options.get(k) else 'off'}", f"ui:toggle:{k}")

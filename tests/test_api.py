@@ -1712,6 +1712,55 @@ def tg(api, monkeypatch, planning_clock):
     return incoming, sent, "/start " + code
 
 
+def test_native_onboarding(tg, monkeypatch):
+    send, sent, _ = tg
+    monkeypatch.setattr(settings, "ASSISTANT_TRIAL_LIMIT", 4)
+    assert not send("/start", kind="group")
+    assert "Welcome" in send("/start")
+    assert sent[-1][2][0][0][1] == "ui:day:0"
+    assert "Choose a topic" in send(action="nav:help")
+    assert "/delivery" in send(action="help:Reminders")
+    assert "Did you mean /access" in send("/acess")
+    assert "owner" in send(action="admin:users")
+    assert "4 of 4" in send("/access")
+    send("show my tasks")
+    before = send("/access")
+    assert "3 of 4" in before
+    send("/unlink")
+    send("/start")
+    assert send("/access") == before
+    assert "queued" in send("/test")
+    assert "Queued" in send(action="nav:delivery")
+    send("/start", chat=992211)
+    assert "No reminders" in send("/delivery", chat=992211)
+
+
+def test_owner_controls(api, tg, monkeypatch):
+    send, _, link = tg
+    user = api.get("/user/me").json()
+    monkeypatch.setattr(settings, "TELEGRAM_ADMIN_ID", 10000 + user["id"])
+    monkeypatch.setattr(settings, "TELEGRAM_ADMIN_USERNAME", user["username"])
+    send(link)
+    assert api.get("/user/access").json()["approved"]
+    assert "administrator" in send("/access")
+    assert "Pending approvals" in send(action="admin:users")
+    assert "PW-" in send("/verify shashwat")
+
+
+def test_tick_does_not_claim_success_on_failure(monkeypatch):
+    from src.adaptive import workers
+
+    def broken():
+        raise RuntimeError("worker import failed")
+
+    calls = []
+    monkeypatch.setattr(workers, "session", broken)
+    monkeypatch.setattr(workers, "redis", lambda: calls.append(True))
+    with pytest.raises(RuntimeError):
+        workers.tick()
+    assert not calls
+
+
 def test_telegram_private_link(api, tg):
     send, sent, code = tg
     assert not send(code, kind="group")
@@ -1858,6 +1907,7 @@ def test_telegram_expiry_and_snooze(api, tg, planning_clock):
         service.dispatch(db, key, row.due)
     planning_clock(665)
     control = sent[-1][2][0][0][1]
+    assert "Accepted by Telegram" in send("/delivery")
     assert "snoozed" in send(action=control)
     assert "no longer active" in send(action=control)
     history = api.get("/notifications/telegram").json()

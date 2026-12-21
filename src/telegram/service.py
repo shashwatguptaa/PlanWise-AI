@@ -171,6 +171,10 @@ def dispatch(db, key, now):
             session = get(db, row.owner, row.session_id)
             end = utc(session.end).astimezone(zone)
             text += f" – {end:%I:%M %p}"
+        if now - row.due >= timedelta(seconds=30):
+            due = utc(row.due).astimezone(zone)
+            sent = utc(now).astimezone(zone)
+            text += f"\nScheduled alert · {due:%I:%M %p}\nDispatch · {sent:%I:%M %p}"
         if a.options.get("style") != "minimal":
             text += f"\n{zone}"
         if row.session_id and a.options.get("style") == "detailed":

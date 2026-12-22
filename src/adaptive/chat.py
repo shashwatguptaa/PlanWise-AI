@@ -115,6 +115,13 @@ def handle(db, user, chat, body, now, check):
         if data["state"] == "draft":
             return show(chat, data)
         return {"reply": "Before and after times for this revision.", "data": data}
+    if (
+        body._telegram
+        and kind in (None, "reminder_details", "reminder")
+        and re.search(activity_text.BOTH_CHANNELS, cmd)
+        and activity_text.matches(cmd)
+    ):
+        return None
     telegram_requested = bool(re.search(r"\btelegram\b", cmd))
     if telegram_requested and re.search(r"\bwhats\s*app\b", cmd):
         return {"reply": "Choose Telegram or WhatsApp separately for each preview."}

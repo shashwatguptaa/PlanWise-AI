@@ -396,6 +396,9 @@ def focus(db, a, now, sid):
 
 
 def settings(a):
+    from src.telegram.reminder_options import LABELS
+
+    delivery = LABELS[a.options.get("delivery", "ask")]
     text = f"Preferences\n\nResponse style · {style(a).title()}\nReminders · {'On' if a.enabled else 'Off'}\nReports at {a.options.get('hour', 8):02}:00 local time\nChat · {a.options.get('mode', 'offline')}"
     mode = (
         ("Use offline chat", "ui:offline")
@@ -405,6 +408,7 @@ def settings(a):
     return Card(
         text,
         [
+            [(f"Reminder delivery · {delivery}", "ui:delivery")],
             [mode],
             *([] if a.enabled else [[("Enable reminders", "ui:resumealerts")]]),
             [(s.title(), f"ui:style:{s}") for s in STYLES],

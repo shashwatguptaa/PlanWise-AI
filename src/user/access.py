@@ -103,7 +103,7 @@ def followup(pending, text):
     ):
         return True
     if re.fullmatch(
-        r"confirm (?:reminder|event|birthday|goal|schedule|revision|telegram|whatsapp|google tasks|timetable|delete|log|remove \d+)",
+        r"confirm (?:reminder|event|birthday|goal|schedule|revision|telegram|both|whatsapp|google tasks|timetable|delete|log|remove \d+)",
         command,
     ):
         return True

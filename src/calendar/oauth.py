@@ -47,7 +47,7 @@ def telegram_link(db, user, reconnect=False):
     return (
         f"📅 Connect Google Calendar\n\nOpen in your browser\n{url}\n\n"
         f"Private code · {code}\nExpires in 10 minutes. Never share this code.\n\n"
-        "Connection is optional. Without it, use Add to Google Calendar or download an .ics file. After connecting, return here and confirm your preview to publish."
+        "Connecting is optional. After connecting, send /calendar to refresh a pending reminder or manage your connection."
     )
 
 

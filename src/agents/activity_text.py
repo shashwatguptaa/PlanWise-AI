@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from src.chat import parser
 from src.scheduler.options import minutes
 
+BOTH_CHANNELS = r"\b(?:on|via|through|using|to)\s+(?:both\s+)?(?:telegram\s+(?:and|&)\s+(?:google )?calendar|(?:google )?calendar\s+(?:and|&)\s+telegram)\b"
 CLOCK = rf"\b({parser.TIME})\b"
 DAY = rf"\b({parser.DAY})\b"
 MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
@@ -151,6 +152,15 @@ def natural_time(raw, now, fields, dated, waiting):
 def extract(text, now, base, waiting=None):
     f = base.copy()
     raw = text.strip(" .!?")
+    raw = re.sub(BOTH_CHANNELS, "via both", raw, flags=re.IGNORECASE)
+    channel = re.search(
+        r"\b(?:on|via|through|using|to)\s+(both(?: channels)?|(?:google )?calendar)(?: only)?\b",
+        raw,
+        re.IGNORECASE,
+    )
+    if channel:
+        f["channel"] = "both" if channel[1].lower().startswith("both") else "google"
+        raw = raw[: channel.start()] + " " + raw[channel.end() :]
     if re.search(r"\b(?:daily|weekly|recurring)\b", raw, re.IGNORECASE):
         raise HTTPException(422, "Only birthdays support recurring events here")
     if re.search(r"\ball[- ]day\b", raw, re.IGNORECASE):
@@ -255,7 +265,7 @@ def extract(text, now, base, waiting=None):
             flags=re.IGNORECASE,
         )
         raw = re.sub(
-            r"^(?:rename (?:it )?(?:to )?|title |please |about |can you |give me |set |add |book |create |schedule |a |an |reminder |event |to |for |attend |my |i have )+",
+            r"^(?:remind |notify |alert |rename (?:it )?(?:to )?|title |please |about |can you |give me |set |add |book |create |schedule |a |an |reminder |event |to |for |attend |my |i have )+",
             "",
             " ".join(raw.split()) + " ",
             flags=re.IGNORECASE,

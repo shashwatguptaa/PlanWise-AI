@@ -21,7 +21,14 @@ from src.planning import service as planning
 from src.planning.availability import preferences
 from src.planning.dtos import Finish, Pause
 from src.task.models import utcnow
-from src.telegram import client, formatting, menus, onboarding, service
+from src.telegram import (
+    client,
+    formatting,
+    menus,
+    onboarding,
+    reminder_options,
+    service,
+)
 from src.telegram import dashboard as ui
 from src.telegram.models import Account, Alert, Cursor
 from src.user import access
@@ -46,6 +53,10 @@ def reply(db, a, result):
     if isinstance(data, dict) and data.get("analytics") is True:
         db.commit()
         return ui.Card(result["reply"], [[reports.STATS, ui.HOME]])
+    if result.get("delivery"):
+        conv = assistant.conversation(db, a.owner, a.conversation)
+        buttons = reminder_options.buttons(conv.pending)
+        return ui.Card(present(db, a, [result["reply"]]), buttons)
     if result.get("awaiting") in ("reminder_details", "tg_details", "wa_details"):
         if isinstance(data, dict) and data.get("choices"):
             conv = assistant.conversation(db, a.owner, a.conversation)
@@ -66,17 +77,16 @@ def reply(db, a, result):
         if not item.get("session_id") and item.get("alerts"):
             conv = assistant.conversation(db, a.owner, a.conversation)
             token = exports.fingerprint(conv.pending)
-            times = ", ".join(formatting.stamp(t, now) for t in item["alerts"])
-            title = item["title"]
-            if item["lead_minutes"] != [0]:
-                title += " · " + formatting.stamp(item["start"], now)
+            text = (
+                reminder_options.summary(item, now)
+                + "\nTelegram\n\n"
+                + reminder_options.PROMPT
+            )
             return ui.Card(
-                present(db, a, [f"{title}\n🔔 {times}"]),
+                present(db, a, [text]),
                 [
-                    [
-                        ("Remind me here", "copy:confirm:" + token),
-                        ("Cancel", "copy:cancel:" + token),
-                    ]
+                    [("Confirm Telegram", "copy:confirm:" + token)],
+                    [("Cancel", "copy:cancel:" + token)],
                 ],
             )
     if (
@@ -311,6 +321,24 @@ def process(db, chat, msg, action, now):
                 conv.pending and exports.fingerprint(conv.pending) == key,
                 "This preview changed. Use the latest buttons.",
             )
+            if method.startswith("send_"):
+                commands = {
+                    "send_telegram": "confirm telegram",
+                    "send_google": "confirm reminder",
+                    "send_both": "confirm both",
+                    "send_cancel": "cancel",
+                }
+                planning.require(
+                    method in commands and conv.pending.get("delivery"),
+                    "Use the latest reminder buttons.",
+                )
+                req = assistant.Message(
+                    message=commands[method],
+                    conversation_id=a.conversation,
+                    mode="offline",
+                )
+                req._telegram = True
+                return ui.Card(reply(db, a, assistant.respond(req, db, user)), [])
             if method in ("am", "pm"):
                 choices = conv.pending.get("fields", {}).get("choices", [])
                 planning.require(len(choices) == 2, "Use the latest time choices.")
@@ -349,6 +377,19 @@ def process(db, chat, msg, action, now):
         from src.calendar.oauth import Connection, telegram_link
 
         if action != "calendar:renew" and db.get(Connection, user.id):
+            if a.conversation:
+                conv = assistant.conversation(db, a.owner, a.conversation)
+                pending = conv.pending or {}
+                if pending.get("delivery", {}).get("manual"):
+                    result = {"conversation_id": conv.id, "data": pending["preview"]}
+                    local = planning.utc(now).astimezone(
+                        ZoneInfo(preferences(db, a.owner).timezone)
+                    )
+                    reminder_options.prepare(db, a.owner, conv, result, local)
+                    result["reply"] = (
+                        "Google Calendar is connected.\n\n" + result["reply"]
+                    )
+                    return reply(db, a, result)
             return ui.Card(
                 "Google Calendar is connected.\nReconnect with the same Google account to keep your event links.",
                 [

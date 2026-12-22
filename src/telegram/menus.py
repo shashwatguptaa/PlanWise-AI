@@ -30,6 +30,21 @@ def menu(db, a, user, now, key):
     action, *args = key.split(":")
     if action in ("style", "toggle") and len(args) != 1:
         raise ValueError
+    if action == "delivery":
+        from src.telegram.reminder_options import LABELS
+
+        if not args:
+            return ui.Card(
+                "Default reminder delivery",
+                [[(label, "ui:delivery:" + value)] for value, label in LABELS.items()]
+                + [[("Back", "ui:settings")]],
+            )
+        planning.require(
+            len(args) == 1 and args[0] in LABELS, "Unknown delivery option."
+        )
+        a.options = {**a.options, "delivery": args[0]}
+        db.commit()
+        return ui.settings(a)
     if action == "style":
         planning.require(args[0] in ui.STYLES, "Unknown style.")
         a.options = {**a.options, "style": args[0]}

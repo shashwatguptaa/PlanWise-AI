@@ -45,6 +45,39 @@ def run(db, user, chat, body, now, execute, confirm):
     memory = chat.memory or {}
 
     def route(_):
+        if (
+            kind == "reminder"
+            and pending.get("delivery")
+            and command
+            in (
+                "confirm telegram",
+                "confirm both",
+                "confirm reminder",
+                "confirm event",
+                "confirm birthday",
+                "yes",
+                "approve",
+                "confirm",
+            )
+        ):
+            from src.telegram import reminder_options
+
+            choice = {
+                "confirm telegram": "telegram",
+                "confirm both": "both",
+                "confirm reminder": "google",
+                "confirm event": "google",
+            }.get(command)
+            if not choice:
+                return {
+                    "route": "done",
+                    "reply": "Choose a delivery option on the reminder above.",
+                }
+            check()
+            return {
+                "route": "done",
+                **reminder_options.confirm(db, user.id, chat, choice, now),
+            }
         change = adaptive_chat.handle(db, user, chat, body, now, check)
         if change is not None:
             return {"route": "done", **change}

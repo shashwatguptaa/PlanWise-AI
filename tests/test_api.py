@@ -1960,7 +1960,7 @@ def test_telegram_chat_alert(api, tg, provider):
     text = send(
         "Remind me to take medicine tomorrow at 5 PM via Telegram 15 minutes before"
     )
-    assert "Remind me here" == sent[-1][2][0][0][0] and "4:45 PM" in text
+    assert "Confirm Telegram" == sent[-1][2][0][0][0] and "4:45 PM" in text
     assert "preview" in send("confirm whatsapp")
     assert not api.get("/notifications/telegram").json()
     assert "Reminder set" in send("confirm telegram")
@@ -2841,24 +2841,20 @@ def test_calendar_manual_copy(api, tg, provider, monkeypatch):
     files = []
     monkeypatch.setattr(client, "calendar_file", lambda chat, data: files.append(data))
     result = send("Remind me 15 minutes before my meeting at 2pm today for 30 minutes")
-    assert "not connected" in result
+    assert result.endswith("Choose reminder options from below")
     buttons = sent[-1][2]
-    assert buttons[-1][0][1] == "calendar:connect"
+    assert buttons[-2][0][1] == "calendar:connect"
     url = client.keyboard(buttons)["inline_keyboard"][1][0]["url"]
     assert urlsplit(url).netloc == "calendar.google.com"
     assert parse_qs(urlsplit(url).query)["dates"] == [
         "20310106T083000Z/20310106T090000Z"
     ]
-    download = buttons[2][0][1]
-    send(action=download)
-    assert b"TRIGGER:-PT15M" in files[0]
-    assert "tap Save" in send("confirm reminder")
+    assert not any(".ics" in row[0][0] for row in buttons)
     assert "Private code" in send(action="calendar:connect")
     send("30 minutes before")
-    assert "changed" in send(action=download)
-    assert len(files) == 1
-    send(action=sent[-2][2][0][0][1])
-    assert sent[-1][2][0][0][0] == "Remind me here"
+    assert "changed" in send(action=buttons[0][0][1])
+    assert not files
+    assert "Reminder set" in send(action=sent[-2][2][0][0][1])
     assert not provider["events"]
 
 
@@ -2940,13 +2936,23 @@ def test_calendar_schedule_buttons(api, tg, provider, monkeypatch):
     assert not provider["events"]
 
 
+def mail_preview(when):
+    return f"📧 Check mail\n🕐 {when}\nFor a calendar copy, check the alerts and tap Save in Google.\n\nChoose reminder options from below"
+
+
 def test_quick_notify(api, tg, provider):
     send, sent, link = tg
     send(link)
     result = send("Notify me at 7pm to check mail")
-    assert result == "Check mail\n🔔 Today, 7:00 PM"
-    buttons = sent[-1][2][0]
-    assert [b[0] for b in buttons] == ["Remind me here", "Cancel"]
+    assert result == mail_preview("Today, 7:00 PM")
+    assert all(len(row) == 1 for row in sent[-1][2])
+    buttons = [row[0] for row in sent[-1][2]]
+    assert [b[0] for b in buttons] == [
+        "Telegram",
+        "Add to Calendar ↗",
+        "Connect Google for sync",
+        "Cancel",
+    ]
     assert not api.get("/notifications/telegram").json()
     assert "Today, 7:00 PM" in send(action=buttons[0][1])
     assert "changed" in send(action=buttons[0][1])
@@ -2958,7 +2964,7 @@ def test_quick_notify_missing_date(tg, api):
     send, sent, link = tg
     send(link)
     assert "Tomorrow, 1:00 AM" in send("Notify me at 1am to check mail")
-    send(action=sent[-1][2][0][1][1])
+    send(action=sent[-1][2][-1][0][1])
     assert not api.get("/notifications/telegram").json()
 
 
@@ -2966,7 +2972,7 @@ def test_bare_hour_evening(tg, planning_clock):
     send, sent, link = tg
     send(link)
     planning_clock(9 * 3600 + 49 * 60)
-    assert send("Notify me at 8 to check mail") == "Check mail\n🔔 Today, 8:00 PM"
+    assert send("Notify me at 8 to check mail") == mail_preview("Today, 8:00 PM")
     assert "8:00 PM" in send(action=sent[-1][2][0][0][1])
 
 
@@ -2976,7 +2982,7 @@ def test_time_choices(tg, api):
     assert "8:00 AM or 8:00 PM" in send("Notify me tomorrow at 8 to check mail")
     buttons = sent[-1][2][0]
     assert [b[0] for b in buttons] == ["8:00 AM", "8:00 PM"]
-    assert send(action=buttons[1][1]) == "Check mail\n🔔 Tomorrow, 8:00 PM"
+    assert send(action=buttons[1][1]) == mail_preview("Tomorrow, 8:00 PM")
     assert "changed" in send(action=buttons[0][1])
     assert not api.get("/notifications/telegram").json()
 
@@ -2985,7 +2991,7 @@ def test_time_followup(tg):
     send, _, link = tg
     send(link)
     assert "What time" in send("Notify me today to check mail")
-    assert "Check mail\n🔔 Today, 8:00 PM" == send("8")
+    assert mail_preview("Today, 8:00 PM") == send("8")
 
 
 @pytest.mark.parametrize(
@@ -3005,16 +3011,15 @@ def test_time_followup(tg):
 def test_natural_time(tg, phrase, expected):
     send, _, link = tg
     send(link)
-    assert send(f"Notify me {phrase} to check mail") == f"Check mail\n🔔 {expected}"
+    assert send(f"Notify me {phrase} to check mail") == mail_preview(expected)
 
 
 def test_time_midnight(tg, planning_clock):
     send, _, link = tg
     send(link)
     planning_clock(13 * 3600 + 55 * 60)
-    assert (
-        send("Notify me in 10 minutes to check mail")
-        == "Check mail\n🔔 Tomorrow, 12:05 AM"
+    assert send("Notify me in 10 minutes to check mail") == mail_preview(
+        "Tomorrow, 12:05 AM"
     )
 
 
@@ -3022,4 +3027,102 @@ def test_time_typed_choice(tg):
     send, _, link = tg
     send(link)
     assert "AM or" in send("Notify me tomorrow at half past 7 to check mail")
-    assert send("am") == "Check mail\n🔔 Tomorrow, 7:30 AM"
+    assert send("am") == mail_preview("Tomorrow, 7:30 AM")
+
+
+@pytest.mark.parametrize("choice", ["Telegram", "Google Calendar", "Both", "Cancel"])
+def test_delivery_connected(api, tg, provider, choice):
+    authorize(api)
+    send, sent, link = tg
+    send(link)
+    result = send("Remind in 2 minutes to drink water")
+    assert (
+        result
+        == "💧 Drink water\n🕐 Today, 10:02 AM\n\nChoose reminder options from below"
+    )
+    rows = sent[-1][2]
+    assert all(len(row) == 1 for row in rows)
+    buttons = dict(row[0] for row in rows)
+    assert list(buttons) == ["Telegram", "Google Calendar", "Both", "Cancel"]
+    assert not provider["events"] and not api.get("/notifications/telegram").json()
+    reply = send(action=buttons[choice])
+    assert ("Reminder set" in reply) == (choice != "Cancel"), reply
+    assert "changed" in send(action=buttons[choice])
+    assert len(provider["events"]) == int(choice in ("Google Calendar", "Both"))
+    assert len(api.get("/notifications/telegram").json()) == int(
+        choice in ("Telegram", "Both")
+    )
+
+
+def test_delivery_preference(api, tg, provider):
+    authorize(api)
+    send, sent, link = tg
+    send(link)
+    send("/settings")
+    assert sent[-1][2][0][0][0].endswith("Always ask")
+    send(action="ui:delivery")
+    send(action="ui:delivery:both")
+    send("Remind me in 2 minutes to drink water")
+    assert [row[0][0] for row in sent[-1][2]] == ["Both", "Cancel"]
+    send("cancel")
+    send("Remind me via Google Calendar in 2 minutes to drink water")
+    assert [row[0][0] for row in sent[-1][2]] == ["Google Calendar", "Cancel"]
+    send("cancel")
+    send("Remind me on Telegram in 2 minutes to drink water")
+    assert [row[0][0] for row in sent[-1][2]] == ["Confirm Telegram", "Cancel"]
+
+
+def test_both_retry_after_timeout(api, tg, provider):
+    authorize(api)
+    send, sent, link = tg
+    send(link)
+    send("Remind me via Telegram and Google Calendar in 2 minutes to drink water")
+    assert [row[0][0] for row in sent[-1][2]] == ["Both", "Cancel"]
+    button = sent[-1][2][0][0][1]
+    provider["timeout"] = True
+    assert "unavailable" in send(action=button)
+    assert not api.get("/notifications/telegram").json()
+    assert "Telegram + Google Calendar" in send(action=button)
+    assert provider["inserts"] == 1
+    assert len(api.get("/notifications/telegram").json()) == 1
+
+
+def test_delivery_manual_link_and_fallback(api, tg):
+    from urllib.parse import parse_qs, urlsplit
+
+    send, sent, link = tg
+    send(link)
+    send(action="ui:delivery:google")
+    send("Remind in 2 minutes to drink water")
+    rows = sent[-1][2]
+    assert [r[0][0] for r in rows] == [
+        "Telegram",
+        "Add to Calendar ↗",
+        "Connect Google for sync",
+        "Cancel",
+    ]
+    url = urlsplit(rows[1][0][1])
+    assert url.netloc == "calendar.google.com"
+    assert parse_qs(url.query)["text"] == ["Drink water"]
+    assert "displayed" in send("confirm both")
+    assert not api.get("/notifications/telegram").json()
+
+
+def test_calendar_refresh_after_link(api, tg, provider):
+    send, sent, link = tg
+    send(link)
+    send("Remind in 2 minutes to drink water")
+    old = sent[-1][2][0][0][1]
+    authorize(api)
+    assert "Drink water" in send("/calendar")
+    rows = sent[-1][2]
+    assert [row[0][0] for row in rows] == [
+        "Telegram",
+        "Google Calendar",
+        "Both",
+        "Cancel",
+    ]
+    assert "changed" in send(action=old)
+    assert not provider["events"]
+    assert "Reminder set" in send(action=rows[1][0][1])
+    assert len(provider["events"]) == 1

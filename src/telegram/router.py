@@ -18,6 +18,7 @@ router = APIRouter(tags=["Telegram"])
 
 
 class Options(Input):
+    delivery: Literal["ask", "telegram", "google", "both"] = "ask"
     reminders: bool = True
     daily: bool = False
     weekly: bool = False

@@ -281,17 +281,13 @@ def process_turn(body, db, user, chat, now, document):
     if (
         body._telegram
         and result["awaiting"] == "reminder"
-        and chat.pending.get("fields", {}).get("quick")
+        and "id" not in chat.pending
         and data == chat.pending.get("preview")
         and data["type"] == "event"
-        and not data["blocking"]
     ):
-        from src.adaptive.chat import channel_preview
+        from src.telegram import reminder_options
 
-        item = {k: data[k] for k in ("title", "start", "lead_minutes")}
-        result.update(
-            channel_preview(db, chat, owner, [item], "telegram"), awaiting="telegram"
-        )
+        reminder_options.prepare(db, owner, chat, result, now)
     else:
         exports.choices(db, owner, result, chat.pending)
     db.add(Turn(conversation_id=chat.id, message=text, reply=result["reply"]))

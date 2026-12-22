@@ -68,8 +68,11 @@ def prepare(db, owner, chat, text, now, pending):
         and not f["blocking"]
         and "id" not in pending
         and not pending.get("fields")
-        and not re.search(
-            r"\b(calendar|google|event|book|schedule)\b", text, re.IGNORECASE
+        and (
+            f.get("channel")
+            or not re.search(
+                r"\b(calendar|google|event|book|schedule)\b", text, re.IGNORECASE
+            )
         )
     ):
         f["quick"] = True

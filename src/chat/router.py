@@ -8,7 +8,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from src.agents.workflow import run
 from src.calendar import exports
@@ -26,6 +26,7 @@ router = APIRouter(prefix="/chat", tags=["Assistant"])
 
 
 class Message(BaseModel):
+    _telegram: bool = PrivateAttr(default=False)
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: int | None = Field(None, gt=0)
@@ -277,7 +278,22 @@ def process_turn(body, db, user, chat, now, document):
         "awaiting": chat.pending["kind"] if chat.pending else None,
         "data": data,
     }
-    exports.choices(db, owner, result, chat.pending)
+    if (
+        body._telegram
+        and result["awaiting"] == "reminder"
+        and chat.pending.get("fields", {}).get("quick")
+        and data == chat.pending.get("preview")
+        and data["type"] == "event"
+        and not data["blocking"]
+    ):
+        from src.adaptive.chat import channel_preview
+
+        item = {k: data[k] for k in ("title", "start", "lead_minutes")}
+        result.update(
+            channel_preview(db, chat, owner, [item], "telegram"), awaiting="telegram"
+        )
+    else:
+        exports.choices(db, owner, result, chat.pending)
     db.add(Turn(conversation_id=chat.id, message=text, reply=result["reply"]))
     db.commit()
     return result

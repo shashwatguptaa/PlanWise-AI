@@ -46,6 +46,39 @@ def reply(db, a, result):
     if isinstance(data, dict) and data.get("analytics") is True:
         db.commit()
         return ui.Card(result["reply"], [[reports.STATS, ui.HOME]])
+    if result.get("awaiting") in ("reminder_details", "tg_details", "wa_details"):
+        return present(db, a, [result["reply"]])
+    if (
+        result.get("awaiting") == "telegram"
+        and a.enabled
+        and isinstance(data, dict)
+        and len(data.get("items", [])) == 1
+    ):
+        item = data["items"][0]
+        if not item.get("session_id") and item.get("alerts"):
+            conv = assistant.conversation(db, a.owner, a.conversation)
+            token = exports.fingerprint(conv.pending)
+            times = ", ".join(formatting.stamp(t, now) for t in item["alerts"])
+            title = item["title"]
+            if item["lead_minutes"] != [0]:
+                title += " · " + formatting.stamp(item["start"], now)
+            return ui.Card(
+                present(db, a, [f"{title}\n🔔 {times}"]),
+                [
+                    [
+                        ("Remind me here", "copy:confirm:" + token),
+                        ("Cancel", "copy:cancel:" + token),
+                    ]
+                ],
+            )
+    if (
+        result["reply"].startswith("Telegram reminders recorded")
+        and len(data) == 1
+        and data[0]["status"] == "pending"
+    ):
+        return present(
+            db, a, ["✅ Reminder set · " + formatting.stamp(data[0]["due"], now)]
+        )
     parts = formatting.blocks(result, now)
     if isinstance(data, dict) and "preserved_fixed" in data:
         rows = data["sessions"]
@@ -270,6 +303,17 @@ def process(db, chat, msg, action, now):
                 conv.pending and exports.fingerprint(conv.pending) == key,
                 "This preview changed. Use the latest buttons.",
             )
+            if method in ("confirm", "cancel"):
+                planning.require(
+                    conv.pending["kind"] == "telegram",
+                    "Use the latest reminder buttons.",
+                )
+                req = assistant.Message(
+                    message="confirm telegram" if method == "confirm" else "cancel",
+                    conversation_id=a.conversation,
+                    mode="offline",
+                )
+                return reply(db, a, assistant.respond(req, db, user))
             if method == "telegram":
                 req = assistant.Message(
                     message="Telegram only",
@@ -479,6 +523,7 @@ def process(db, chat, msg, action, now):
     if not text or len(text) > 2000 or text.startswith("/"):
         return "Use /help or send a message up to 2,000 characters."
     req = assistant.Message(message=text, conversation_id=a.conversation, mode=mode)
+    req._telegram = True
     return reply(db, a, assistant.respond(req, db, user))
 
 

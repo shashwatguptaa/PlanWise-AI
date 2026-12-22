@@ -106,7 +106,7 @@ def queue(db, owner, items, now, expected=None):
             due = start - MINUTE * lead
             require(
                 due > now,
-                "A reminder time has passed. Choose a shorter lead or 'at start'.",
+                "A reminder time has passed. Ask for less advance notice or say 'at start'.",
             )
             notice = put(db, a, item, due)
             result.append({"id": notice.id, "status": notice.status, "due": utc(due)})
@@ -180,7 +180,9 @@ def dispatch(db, key, now):
             due = utc(row.due).astimezone(zone)
             sent = utc(now).astimezone(zone)
             text += f"\nScheduled alert · {due:%I:%M %p}\nDispatch · {sent:%I:%M %p}"
-        if a.options.get("style") != "minimal":
+        if a.options.get("style") == "detailed" or (
+            row.session_id and a.options.get("style") != "minimal"
+        ):
             text += f"\n{zone}"
         if row.session_id and a.options.get("style") == "detailed":
             text += f" · Session #{row.session_id}"

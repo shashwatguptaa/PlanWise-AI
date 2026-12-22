@@ -1960,10 +1960,10 @@ def test_telegram_chat_alert(api, tg, provider):
     text = send(
         "Remind me to take medicine tomorrow at 5 PM via Telegram 15 minutes before"
     )
-    assert "confirm Telegram" in text and "4:45 PM" in text
+    assert "Remind me here" == sent[-1][2][0][0][0] and "4:45 PM" in text
     assert "preview" in send("confirm whatsapp")
     assert not api.get("/notifications/telegram").json()
-    assert "recorded" in send("confirm telegram")
+    assert "Reminder set" in send("confirm telegram")
     assert not provider["events"]
     assert not api.get("/notifications/whatsapp").json()
     key = api.get("/notifications/telegram").json()[0]["id"]
@@ -2858,7 +2858,7 @@ def test_calendar_manual_copy(api, tg, provider, monkeypatch):
     assert "changed" in send(action=download)
     assert len(files) == 1
     send(action=sent[-2][2][0][0][1])
-    assert "confirm telegram" in sent[-1][1].lower()
+    assert sent[-1][2][0][0][0] == "Remind me here"
     assert not provider["events"]
 
 
@@ -2936,5 +2936,31 @@ def test_calendar_schedule_buttons(api, tg, provider, monkeypatch):
     assert copied[0].count(b"BEGIN:VEVENT") == 1
     assert not provider["events"]
     assert "confirm telegram" in send(action=buttons[0][0][1]).lower()
-    assert "recorded" in send("confirm telegram")
+    assert "Reminder set" in send("confirm telegram")
     assert not provider["events"]
+
+
+def test_quick_notify(api, tg, provider):
+    send, sent, link = tg
+    send(link)
+    result = send("Notify me at 7pm to check mail")
+    assert result == "Check mail\n🔔 Today, 7:00 PM"
+    buttons = sent[-1][2][0]
+    assert [b[0] for b in buttons] == ["Remind me here", "Cancel"]
+    assert not api.get("/notifications/telegram").json()
+    assert "Today, 7:00 PM" in send(action=buttons[0][1])
+    assert "changed" in send(action=buttons[0][1])
+    assert len(api.get("/notifications/telegram").json()) == 1
+    assert not provider["events"]
+
+
+def test_quick_notify_missing_date(tg, api):
+    send, sent, link = tg
+    send(link)
+    assert (
+        send("Notify me at 1am to check mail")
+        == "Which date? Reply today, tomorrow or YYYY-MM-DD."
+    )
+    assert "Tomorrow, 1:00 AM" in send("Tomorrow")
+    send(action=sent[-1][2][0][1][1])
+    assert not api.get("/notifications/telegram").json()

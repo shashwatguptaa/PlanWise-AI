@@ -57,13 +57,32 @@ def prepare(db, owner, chat, text, now, pending):
     if "id" in pending and pending["fields"]["type"] != f["type"]:
         raise HTTPException(422, "Create a new event to change event type")
     all_day = f["type"] != "event"
-    location = re.match(r"^(?:set )?(?:location|venue)(?: to|:)? (.+)", text, re.IGNORECASE)
+    location = re.match(
+        r"^(?:set )?(?:location|venue)(?: to|:)? (.+)", text, re.IGNORECASE
+    )
     if location:
         f["location"] = location[1][:350]
     birthday = f["type"] == "birthday"
-    f.setdefault(
-        "leads", [1440] if birthday else [preferences(db, owner).reminder_minutes]
-    )
+    if (
+        not all_day
+        and not f["blocking"]
+        and "id" not in pending
+        and not pending.get("fields")
+        and not re.search(
+            r"\b(calendar|google|event|book|schedule)\b", text, re.IGNORECASE
+        )
+    ):
+        f["quick"] = True
+    if f.get("quick"):
+        f.setdefault("leads", [0])
+        if (
+            not f.get("day")
+            and f.get("clock")
+            and time.fromisoformat(f["clock"]) > now.time()
+        ):
+            f["day"] = now.date().isoformat()
+    elif "leads" not in f:
+        f["leads"] = [1440] if birthday else [preferences(db, owner).reminder_minutes]
     context = {k: pending[k] for k in ("id", "etag", "event_id") if k in pending}
     if not all_day and not f["blocking"]:
         f.setdefault("duration", 1)
@@ -105,7 +124,8 @@ def prepare(db, owner, chat, text, now, pending):
     alerts = [(start - timedelta(minutes=m)).astimezone(now.tzinfo) for m in f["leads"]]
     if not all_day and alerts[0].astimezone(UTC) <= now.astimezone(UTC):
         raise HTTPException(
-            422, "Alert time has passed. Choose a later start or shorter lead."
+            422,
+            "That reminder time has passed. Choose a later time or ask for less advance notice.",
         )
     if all_day:
         if day < now.date():

@@ -257,6 +257,30 @@ def payload(info):
     }
 
 
+def overlaps(db, owner, info, key):
+    """Check half-open intervals so back-to-back appointments stay valid."""
+    start, end = (
+        datetime.fromisoformat(info[k]).astimezone(UTC).replace(tzinfo=None)
+        for k in ("start", "end")
+    )
+    local = (
+        sessions(db, owner)
+        .filter(
+            WorkSession.start < end,
+            WorkSession.end > start,
+            WorkSession.status.in_(["scheduled", "running", "paused"]),
+        )
+        .all()
+    )
+    busy = [(row.start, row.end, "PlanWise session") for row in local]
+    busy.extend(
+        (e["start"], e["end"], e["summary"])
+        for e in google.events(db, owner, start, end)
+        if e["id"] != key and e["busy"] and e["start"] < end and e["end"] > start
+    )
+    return sorted(busy)
+
+
 def publish(db, owner, chat, pending, now):
     conn = connection(db, owner)
     info = pending["preview"]
@@ -280,28 +304,8 @@ def publish(db, owner, chat, pending, now):
         if info["type"] == "event":
             if datetime.fromisoformat(info["remind_at"]) <= now:
                 raise HTTPException(409, "Reminder has passed. Request a new preview.")
-            if info["blocking"]:
-                start, end = [google.instant(body[k], "UTC") for k in ("start", "end")]
-                overlap = (
-                    sessions(db, owner)
-                    .filter(
-                        WorkSession.start < end,
-                        WorkSession.end > start,
-                        WorkSession.status.in_(["scheduled", "running", "paused"]),
-                    )
-                    .first()
-                )
-                conflicts = google.events(db, owner, start, end)
-                if overlap or any(
-                    e["id"] != key
-                    and e["busy"]
-                    and e["start"] < end
-                    and e["end"] > start
-                    for e in conflicts
-                ):
-                    raise HTTPException(
-                        409, "Booking conflict. Choose a different time."
-                    )
+            if info["blocking"] and overlaps(db, owner, info, key):
+                raise HTTPException(409, "Booking conflict. Choose a different time.")
         if row:
             if info["type"] == "birthday":
                 body = {k: body[k] for k in ("summary", "start", "end", "reminders")}

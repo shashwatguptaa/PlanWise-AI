@@ -330,6 +330,40 @@ def process(db, chat, msg, action, now):
                 conv.pending and exports.fingerprint(conv.pending) == key,
                 "This preview changed. Use the latest buttons.",
             )
+            if method in ("keep", "change"):
+                from src.task.controller import lock
+
+                lock(db, a.owner)
+                db.refresh(conv)
+                pending = conv.pending or {}
+                delivery = pending.get("delivery", {})
+                planning.require(
+                    delivery.get("review") and exports.fingerprint(pending) == key,
+                    "This preview changed. Use the latest buttons.",
+                )
+                if method == "change":
+                    fields = {
+                        k: v
+                        for k, v in pending["fields"].items()
+                        if k not in ("clock", "end_clock", "choices")
+                    }
+                    conv.pending = {
+                        "kind": "reminder_details",
+                        "fields": fields,
+                        "waiting": "clock",
+                    }
+                    return ui.Card(
+                        present(
+                            db,
+                            a,
+                            [
+                                "What time should I remind you? You can also include a new date."
+                            ],
+                        )
+                    )
+                conv.pending = {**pending, "delivery": {**delivery, "review": False}}
+                buttons = reminder_options.buttons(conv.pending)
+                return ui.Card(present(db, a, [delivery["prompt"]]), buttons)
             if method.startswith("early_"):
                 minutes = method[6:]
                 planning.require(

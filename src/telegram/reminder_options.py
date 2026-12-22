@@ -1,6 +1,9 @@
 """One-off reminder choices. Bind each button to the reviewed recipients."""
 
 import re
+from datetime import UTC
+
+from fastapi import HTTPException
 
 from src.calendar import exports
 from src.calendar.models import Connection
@@ -45,6 +48,45 @@ def summary(item, now):
     return "\n".join(lines)
 
 
+def conflict_text(db, owner, pending, now):
+    from src.agents.reminders import overlaps
+
+    item = pending["preview"]
+    if item["blocking"]:
+        return ""
+    try:
+        busy = overlaps(db, owner, item, pending["event_id"])
+    except HTTPException as error:
+        if error.status_code not in (403, 409, 503):
+            raise
+        return "I couldn't check Google Calendar for conflicts."
+    if not busy:
+        return ""
+    lines = ["⚠️ This reminder overlaps with"]
+    for start, end, title in busy[:3]:
+        first = formatting.stamp(start.replace(tzinfo=UTC), now)
+        last = formatting.stamp(end.replace(tzinfo=UTC), now, clock_only=True)
+        lines.append(f"{' '.join(title.split())[:90]} · {first} – {last}")
+    if len(busy) > 3:
+        lines.append(f"and {len(busy) - 3} more.")
+    return "\n".join(lines)
+
+
+def review(db, owner, chat, result, now):
+    pending = chat.pending
+    warning = conflict_text(db, owner, pending, now)
+    if not warning:
+        return
+    delivery = {**pending["delivery"], "warning": warning, "review": True}
+    chat.pending = {**pending, "delivery": delivery}
+    result["reply"] = (
+        summary(pending["preview"], now)
+        + "\n\n"
+        + warning
+        + "\n\nKeep this time or change it?"
+    )
+
+
 def prepare(db, owner, chat, result, now):
     pending = chat.pending
     account = service.connected(db, owner)
@@ -69,7 +111,6 @@ def prepare(db, owner, chat, result, now):
         "target": service.target(account),
         "subject": connection.subject_hash if connection else None,
     }
-    chat.pending = {**pending, "delivery": delivery}
     text = summary(result["data"], now)
     if not enabled and preference != "google":
         text += "\nTelegram alerts are off. Enable them in /settings."
@@ -79,12 +120,24 @@ def prepare(db, owner, chat, result, now):
         text += "\n" + LABELS[choices[0]]
     result["reply"] = text + "\n\n" + PROMPT
     result["delivery"] = True
+    chat.pending = {**chat.pending, "delivery": {**delivery, "prompt": result["reply"]}}
+    review(db, owner, chat, result, now)
 
 
 def buttons(pending):
     token = exports.fingerprint(pending)
     delivery = pending["delivery"]
+    if delivery.get("review"):
+        return [
+            [("Keep this time", "copy:keep:" + token)],
+            [("Change time", "copy:change:" + token)],
+            [("Cancel", "copy:send_cancel:" + token)],
+        ]
     rows = [[(LABELS[k], f"copy:send_{k}:{token}")] for k in delivery["choices"]]
+    if pending["fields"].get("channel") == "telegram" and delivery["choices"] == [
+        "telegram"
+    ]:
+        rows = [[("Confirm Telegram", f"copy:send_telegram:{token}")]]
     if delivery["manual"]:
         rows.extend(
             [
@@ -104,6 +157,12 @@ def confirm(db, owner, chat, choice, now):
     delivery = pending["delivery"]
     require(
         choice in delivery["choices"], "Choose one of the displayed reminder options."
+    )
+    require(not delivery.get("review"), "Choose Keep this time or Change time first.")
+    warning = conflict_text(db, owner, pending, now)
+    require(
+        not warning or warning == delivery.get("warning"),
+        f"{warning}\nThe calendar changed. Send the time again to review it.",
     )
     item = pending["preview"]
     if choice in ("google", "both"):

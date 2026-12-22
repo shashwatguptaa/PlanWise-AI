@@ -256,6 +256,17 @@ def handle(db, user, chat, body, now, check):
                 chat.pending = {**chat.pending, "kind": details_kind}
                 return result
             info = result["data"]
+            if (
+                body._telegram
+                and channel == "telegram"
+                and info["type"] == "event"
+                and not info["blocking"]
+            ):
+                chat.pending = {
+                    **chat.pending,
+                    "fields": {**chat.pending["fields"], "channel": "telegram"},
+                }
+                return result
         require(
             info["type"] == "event", f"{label}-only reminders require a specific time."
         )

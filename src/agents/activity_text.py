@@ -190,6 +190,15 @@ def advance_reply(raw):
 def extract(text, now, base, waiting=None):
     f = base.copy()
     raw = text.strip(" .!?")
+    # A meridiem distinguishes "11 30 pm" from a pair of unrelated numbers.
+    raw = re.sub(
+        r"\b(\d{1,2})[ \t]+(\d{2})[ \t]*([ap]m)\b", r"\1:\2\3", raw, flags=re.IGNORECASE
+    )
+    for clock in re.findall(CLOCK, raw, re.IGNORECASE):
+        try:
+            parser.parse_clock(clock)
+        except ValueError as exc:
+            raise HTTPException(422, "Check the time. Try 11:30 PM or 23:30.") from exc
     if waiting == "duration" and base.get("clock"):
         raw = end_reply(raw, base["clock"])
     if waiting == "advance":

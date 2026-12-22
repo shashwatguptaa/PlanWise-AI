@@ -3185,3 +3185,58 @@ def test_near_meeting_alert(tg):
         "10 minutes before",
     ]
     assert "Choose reminder options" in send(action=sent[-1][2][0][0][1])
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_project_during_call(api, tg, provider, keep):
+    authorize(api)
+    send, sent, link = tg
+    send(link)
+    provider["events"]["call"] = {
+        "summary": "Call Kartik",
+        "id": "call",
+        "start": {"dateTime": "2031-01-06T23:00:00+05:30"},
+        "end": {"dateTime": "2031-01-06T23:45:00+05:30"},
+    }
+    result = send("Set a reminder to make project at 11 30 pm")
+    assert "Make project" in result and "11:30 PM" in result
+    assert "Call Kartik" in result and "11:45 PM" in result
+    buttons = dict(row[0] for row in sent[-1][2])
+    assert list(buttons) == ["Keep this time", "Change time", "Cancel"]
+    assert not provider["inserts"]
+    if keep:
+        result = send(action=buttons["Keep this time"])
+    else:
+        assert "What time" in send(action=buttons["Change time"])
+        result = send("11 45 pm")
+    assert "Choose reminder options" in result and "Make project" in result
+    google = sent[-1][2][1][0][1]
+    assert "changed" in send(action=buttons["Change time"])
+    assert "Reminder set" in send(action=google)
+    assert provider["inserts"] == 1
+    event = next(e for k, e in provider["events"].items() if k != "call")
+    assert event["reminders"]["overrides"] == [{"method": "popup", "minutes": 0}]
+    assert event["summary"] == "Make project"
+
+
+def test_spaced_time_no_conflict(api, tg, provider):
+    authorize(api)
+    send, sent, link = tg
+    send(link)
+    result = send("Set a reminder to make project at 11 30 pm")
+    assert "11:30 PM" in result and "Choose reminder options" in result
+    assert "Reminder set" in send(action=sent[-1][2][2][0][1])
+    assert len(api.get("/notifications/telegram").json()) == 1
+    assert provider["inserts"] == 1
+
+
+def test_telegram_explicit_busy_session(api, tg):
+    send, sent, link = tg
+    send(link)
+    book(api, add(api, estimated_duration=30), "11:00")
+    assert "PlanWise session" in send(
+        "Notify me via Telegram today at 11 15 am to drink water"
+    )
+    send(action=sent[-1][2][0][0][1])
+    assert sent[-1][2][0][0][0] == "Confirm Telegram"
+    assert "Reminder set" in send(action=sent[-1][2][0][0][1])

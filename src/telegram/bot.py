@@ -58,6 +58,15 @@ def reply(db, a, result):
         buttons = reminder_options.buttons(conv.pending)
         return ui.Card(present(db, a, [result["reply"]]), buttons)
     if result.get("awaiting") in ("reminder_details", "tg_details", "wa_details"):
+        if isinstance(data, dict) and data.get("advance_options"):
+            conv = assistant.conversation(db, a.owner, a.conversation)
+            token = exports.fingerprint(conv.pending)
+            labels = {0: "At start", 60: "1 hour before"}
+            rows = [
+                [(labels.get(m, f"{m} minutes before"), f"copy:early_{m}:{token}")]
+                for m in data["advance_options"]
+            ]
+            return ui.Card(present(db, a, [result["reply"]]), rows)
         if isinstance(data, dict) and data.get("choices"):
             conv = assistant.conversation(db, a.owner, a.conversation)
             token = exports.fingerprint(conv.pending)
@@ -321,6 +330,18 @@ def process(db, chat, msg, action, now):
                 conv.pending and exports.fingerprint(conv.pending) == key,
                 "This preview changed. Use the latest buttons.",
             )
+            if method.startswith("early_"):
+                minutes = method[6:]
+                planning.require(
+                    conv.pending.get("waiting") == "advance"
+                    and minutes in ("0", "5", "10", "15", "30", "60"),
+                    "Use the latest reminder choices.",
+                )
+                req = assistant.Message(
+                    message=minutes, conversation_id=a.conversation, mode="offline"
+                )
+                req._telegram = True
+                return reply(db, a, assistant.respond(req, db, user))
             if method.startswith("send_"):
                 commands = {
                     "send_telegram": "confirm telegram",

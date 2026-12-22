@@ -3126,3 +3126,62 @@ def test_calendar_refresh_after_link(api, tg, provider):
     assert not provider["events"]
     assert "Reminder set" in send(action=rows[1][0][1])
     assert len(provider["events"]) == 1
+
+
+def test_meeting_end_then_advance(tg, api, provider):
+    authorize(api)
+    send, sent, link = tg
+    send(link)
+    prompt = send("I have a meeting tomorrow at 4 pm")
+    assert "4:00 PM" in prompt and "5:00 PM" in prompt and "3:30 PM" not in prompt
+    question = send("5")
+    assert "4:00 PM – 5:00 PM" in question and "How long before" in question
+    rows = sent[-1][2]
+    assert all(len(row) == 1 for row in rows)
+    buttons = dict(row[0] for row in rows)
+    assert "At start" in buttons and "1 hour before" in buttons
+    result = send(action=buttons["30 minutes before"])
+    assert "Tomorrow, 3:30 PM" in result and "3:45 PM" not in result
+    assert "Choose reminder options from below" in result
+    assert not provider["events"] and not api.get("/notifications/telegram").json()
+    both = sent[-1][2][2][0][1]
+    assert "changed" in send(action=buttons["At start"])
+    assert "Reminder set" in send(action=both)
+    event = next(iter(provider["events"].values()))
+    assert event["reminders"]["overrides"] == [{"method": "popup", "minutes": 30}]
+    assert len(api.get("/notifications/telegram").json()) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "minutes"),
+    [
+        ("half an hour", 30),
+        ("20 minutes", 20),
+        ("2 hours", 120),
+        ("at start", 0),
+        ("10", 10),
+        ("1 hour before", 60),
+    ],
+)
+def test_custom_meeting_alert(api, planning_clock, answer, minutes):
+    first = chat(api, "I have a meeting tomorrow at 11 am")
+    key = first["conversation_id"]
+    prompt = chat(api, "1", key)
+    assert "1:00 PM" in prompt["reply"] and "reminder_minutes" not in prompt["data"]
+    result = chat(api, answer, key)["data"]
+    assert result["end"].endswith("13:00:00+05:30")
+    assert result["lead_minutes"] == [minutes]
+
+
+def test_near_meeting_alert(tg):
+    send, sent, link = tg
+    send(link)
+    assert "How long before" in send(
+        "I have a meeting today at 10:12 am for 30 minutes"
+    )
+    assert [r[0][0] for r in sent[-1][2]] == [
+        "At start",
+        "5 minutes before",
+        "10 minutes before",
+    ]
+    assert "Choose reminder options" in send(action=sent[-1][2][0][0][1])

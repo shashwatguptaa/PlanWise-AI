@@ -75,6 +75,15 @@ def followup(pending, text):
     if not pending:
         return False
     command = text.casefold().strip(" .!")
+    if pending.get("waiting") == "advance":
+        from src.agents.activity_text import advance_reply
+
+        if advance_reply(command):
+            return True
+    if pending.get("waiting") == "duration" and re.fullmatch(
+        r"\d{1,2}(?::\d\d)?\s*(?:am|pm)?", command
+    ):
+        return True
     if pending.get("waiting") == "clock" and command in [
         v.lower() for v in pending.get("fields", {}).get("choices", [])
     ]:

@@ -149,9 +149,51 @@ def natural_time(raw, now, fields, dated, waiting):
     return raw[: match.start()] + " " + raw[match.end() :]
 
 
+def end_reply(raw, start):
+    """An unqualified end hour refers to the next matching time after the start."""
+    match = re.fullmatch(
+        r"(?:at |until |ends? at )?(\d{1,2})(?::([0-5]\d))?", raw, re.IGNORECASE
+    )
+    if not match:
+        return raw
+    hour, minute = int(match[1]), int(match[2] or 0)
+    hours = (
+        [hour % 12, hour % 12 + 12]
+        if 1 <= hour <= 12 and not match[1].startswith("0")
+        else [hour]
+    )
+    for h in hours:
+        clock = f"{h:02}:{minute:02}"
+        if h < 24 and clock > start[:5]:
+            return clock
+    raise HTTPException(
+        422,
+        "Choose an end time after the start, or enter a duration such as 45 minutes.",
+    )
+
+
+def advance_reply(raw):
+    value = raw.lower().strip(" .!?")
+    if value in ("at start", "at the start", "when it starts", "on time", "0"):
+        return "at start"
+    if value in ("half an hour", "half an hour before", "half hour"):
+        return "30 minutes before"
+    if value.isdecimal() and len(value) <= 5:
+        return f"{value} minutes before"
+    if re.fullmatch(DURATION, value):
+        return f"{value} before"
+    if re.fullmatch(LEADS, value):
+        return value
+    return None
+
+
 def extract(text, now, base, waiting=None):
     f = base.copy()
     raw = text.strip(" .!?")
+    if waiting == "duration" and base.get("clock"):
+        raw = end_reply(raw, base["clock"])
+    if waiting == "advance":
+        raw = advance_reply(raw) or raw
     raw = re.sub(BOTH_CHANNELS, "via both", raw, flags=re.IGNORECASE)
     channel = re.search(
         r"\b(?:on|via|through|using|to)\s+(both(?: channels)?|(?:google )?calendar)(?: only)?\b",

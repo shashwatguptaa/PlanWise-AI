@@ -81,7 +81,7 @@ def prepare(db, owner, chat, text, now, pending):
         if not f.get("day") and f.get("clock"):
             tomorrow = time.fromisoformat(f["clock"]) <= now.time()
             f["day"] = (now.date() + timedelta(days=int(tomorrow))).isoformat()
-    elif "leads" not in f:
+    elif "leads" not in f and (all_day or not f["blocking"] or "id" in pending):
         f["leads"] = [1440] if birthday else [preferences(db, owner).reminder_minutes]
     context = {k: pending[k] for k in ("id", "etag", "event_id") if k in pending}
     if not all_day and not f["blocking"]:
@@ -100,7 +100,10 @@ def prepare(db, owner, chat, text, now, pending):
             "fields": f,
             "waiting": field,
         }
-        return {"reply": prompt, "data": {**f, "reminder_minutes": f["leads"][0]}}
+        data = dict(f)
+        if f.get("leads"):
+            data["reminder_minutes"] = f["leads"][0]
+        return {"reply": prompt, "data": data}
 
     if not f.get("title"):
         return ask("title", "What should I call this event?")
@@ -129,8 +132,13 @@ def prepare(db, owner, chat, text, now, pending):
 
     local = local_time("00:00" if all_day else f["clock"])
     start = local.astimezone(UTC)
-    alerts = [(start - timedelta(minutes=m)).astimezone(now.tzinfo) for m in f["leads"]]
-    if not all_day and alerts[0].astimezone(UTC) <= now.astimezone(UTC):
+    alerts = [
+        (start - timedelta(minutes=m)).astimezone(now.tzinfo)
+        for m in f.get("leads", [])
+    ]
+    if not all_day and (
+        alerts[0].astimezone(UTC) if alerts else start
+    ) <= now.astimezone(UTC):
         raise HTTPException(
             422,
             "That reminder time has passed. Choose a later time or ask for less advance notice.",
@@ -147,11 +155,31 @@ def prepare(db, owner, chat, text, now, pending):
                 / 60
             )
         if not 1 <= f.get("duration", 0) <= 1440:
+            clock = local.strftime("%I:%M %p").lstrip("0")
+            example = local + timedelta(hours=1)
+            hint = (
+                f"{example.strftime('%I:%M %p').lstrip('0')} or "
+                if example.date() == day
+                else ""
+            )
             return ask(
                 "duration",
-                "When does it end? Reply '3:30 PM' or '45 minutes'. Use a later end time on the same day.",
+                f"{f['title']} starts at {clock}. When does it end? Reply with {hint}a duration like 45 minutes.",
             )
         end = (start + timedelta(minutes=f["duration"])).astimezone(now.tzinfo)
+    if not alerts:
+        begin = local.strftime("%I:%M %p").lstrip("0")
+        finish = end.strftime("%I:%M %p").lstrip("0")
+        result = ask(
+            "advance",
+            f"{f['title']} · {begin} – {finish}\n\nHow long before it starts should I remind you? Choose below or type a time like 20 minutes or 2 hours.",
+        )
+        result["data"]["advance_options"] = [
+            m
+            for m in (0, 5, 10, 15, 30, 60)
+            if start - timedelta(minutes=m) > now.astimezone(UTC)
+        ]
+        return result
     preview = {
         "type": f["type"],
         "title": f["title"],

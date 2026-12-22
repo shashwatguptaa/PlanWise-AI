@@ -1,7 +1,7 @@
 """Extract editable event details without authorizing any external action."""
 
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from fastapi import HTTPException
 
@@ -64,6 +64,88 @@ def named(raw, today):
         if day >= today:
             return day
     raise ValueError("Unknown date")
+
+
+def natural_time(raw, now, fields, dated, waiting):
+    """Resolve reminder phrases after removing dates and advance alerts."""
+    if fields.get("choices") and raw.lower() in ("am", "pm"):
+        raw = fields["choices"][0 if raw.lower() == "am" else 1]
+    relative = re.search(
+        rf"\b(?:in|after)\s+(half an hour|half hour|{DURATION})\b", raw, re.IGNORECASE
+    )
+    if relative:
+        rest = raw[: relative.start()] + " " + raw[relative.end() :]
+        if dated or re.search(
+            rf"{CLOCK}|\bat \d|\b(?:in|after) \d|\btonight\b|\bhalf past\b",
+            rest,
+            re.IGNORECASE,
+        ):
+            raise HTTPException(422, "Choose either a delay or a specific time.")
+        delay = 30 if relative[1].lower().startswith("half") else duration(relative[1])
+        if delay <= 0:
+            raise HTTPException(422, "Choose a delay of at least one minute.")
+        target = (now.astimezone(UTC) + timedelta(minutes=delay)).astimezone(now.tzinfo)
+        fields.pop("period", None)
+        fields.update(day=target.date().isoformat(), clock=target.strftime("%H:%M:%S"))
+        fields.pop("choices", None)
+        return rest
+
+    period = re.search(
+        r"\b(?:in the |this )?(morning|afternoon|evening|tonight)\b(?=\s+(?:at\s+)?(?:\d|half past)|\s*$)",
+        raw,
+        re.IGNORECASE,
+    )
+    if period:
+        fields["period"] = period[1].lower()
+        raw = raw[: period.start()] + " " + raw[period.end() :]
+        if period[1].lower() == "tonight" or period[0].lower().startswith("this "):
+            fields.setdefault("day", now.date().isoformat())
+    half = re.search(
+        r"\b(?:at\s+)?half past\s+(\d{1,2})\s*([ap]m)?\b", raw, re.IGNORECASE
+    )
+    if half and half[2]:
+        raw = raw[: half.start()] + f" {half[1]}:30{half[2]} " + raw[half.end() :]
+        half = None
+    clock = re.search(CLOCK, raw, re.IGNORECASE)
+    if clock:
+        hint = fields.pop("period", None)
+        if (
+            hint
+            and ":" in clock[0]
+            and clock[0][-1].isdigit()
+            and 1 <= int(clock[0].split(":")[0]) <= 12
+        ):
+            suffix = "am" if hint == "morning" else "pm"
+            raw = raw[: clock.end()] + suffix + raw[clock.end() :]
+        fields.pop("choices", None)
+        return raw
+    match = half or re.search(
+        r"\bat\s+(\d{1,2})\b(?![:.-]|\s+(?:minutes?|hours?|days?)\b)",
+        raw,
+        re.IGNORECASE,
+    )
+    if not match and (waiting == "clock" or period):
+        match = re.fullmatch(r"\s*(\d{1,2})\s*", raw)
+    if not match:
+        return raw
+    hour = int(match[1])
+    minute = 30 if half else 0
+    if hour > 23:
+        raise HTTPException(422, "Use an hour from 0 to 23.")
+    hours = [hour % 12, hour % 12 + 12] if 1 <= hour <= 12 else [hour]
+    hint = fields.pop("period", None)
+    if hint and len(hours) == 2:
+        hours = [hours[0] if hint == "morning" else hours[1]]
+    today = now.date().isoformat()
+    day = fields.get("day", today)
+    future = [h for h in hours if day != today or (h, minute) > (now.hour, now.minute)]
+    if "day" in fields and len(future) == 2:
+        fields["choices"] = [f"{hour}:{minute:02} {suffix}" for suffix in ("AM", "PM")]
+        fields.pop("clock", None)
+    else:
+        fields.pop("choices", None)
+        fields["clock"] = f"{(future or hours)[0]:02}:{minute:02}"
+    return raw[: match.start()] + " " + raw[match.end() :]
 
 
 def extract(text, now, base, waiting=None):
@@ -129,6 +211,8 @@ def extract(text, now, base, waiting=None):
         raw = re.sub(
             rf"(?:\b(?:on|is|for)\s+)?(?:{DAY}|{NAMED})", " ", raw, flags=re.IGNORECASE
         )
+    if f["type"] == "event" and waiting != "duration":
+        raw = natural_time(raw, now, f, bool(dates or names), waiting)
     clocks = re.findall(CLOCK, raw, re.IGNORECASE)
     if len(clocks) > 2:
         raise HTTPException(422, "Use a single start and end time")

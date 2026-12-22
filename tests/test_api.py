@@ -2957,10 +2957,69 @@ def test_quick_notify(api, tg, provider):
 def test_quick_notify_missing_date(tg, api):
     send, sent, link = tg
     send(link)
-    assert (
-        send("Notify me at 1am to check mail")
-        == "Which date? Reply today, tomorrow or YYYY-MM-DD."
-    )
-    assert "Tomorrow, 1:00 AM" in send("Tomorrow")
+    assert "Tomorrow, 1:00 AM" in send("Notify me at 1am to check mail")
     send(action=sent[-1][2][0][1][1])
     assert not api.get("/notifications/telegram").json()
+
+
+def test_bare_hour_evening(tg, planning_clock):
+    send, sent, link = tg
+    send(link)
+    planning_clock(9 * 3600 + 49 * 60)
+    assert send("Notify me at 8 to check mail") == "Check mail\n🔔 Today, 8:00 PM"
+    assert "8:00 PM" in send(action=sent[-1][2][0][0][1])
+
+
+def test_time_choices(tg, api):
+    send, sent, link = tg
+    send(link)
+    assert "8:00 AM or 8:00 PM" in send("Notify me tomorrow at 8 to check mail")
+    buttons = sent[-1][2][0]
+    assert [b[0] for b in buttons] == ["8:00 AM", "8:00 PM"]
+    assert send(action=buttons[1][1]) == "Check mail\n🔔 Tomorrow, 8:00 PM"
+    assert "changed" in send(action=buttons[0][1])
+    assert not api.get("/notifications/telegram").json()
+
+
+def test_time_followup(tg):
+    send, _, link = tg
+    send(link)
+    assert "What time" in send("Notify me today to check mail")
+    assert "Check mail\n🔔 Today, 8:00 PM" == send("8")
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected"),
+    [
+        ("in 10 minutes", "Today, 10:10 AM"),
+        ("after half an hour", "Today, 10:30 AM"),
+        ("in 2 hours", "Today, 12:00 PM"),
+        ("tonight at 8", "Today, 8:00 PM"),
+        ("tonight at 8:30", "Today, 8:30 PM"),
+        ("tomorrow morning at 9", "Tomorrow, 9:00 AM"),
+        ("at half past 7", "Today, 7:30 PM"),
+        ("at 8", "Today, 8:00 PM"),
+        ("at 8:00", "Tomorrow, 8:00 AM"),
+    ],
+)
+def test_natural_time(tg, phrase, expected):
+    send, _, link = tg
+    send(link)
+    assert send(f"Notify me {phrase} to check mail") == f"Check mail\n🔔 {expected}"
+
+
+def test_time_midnight(tg, planning_clock):
+    send, _, link = tg
+    send(link)
+    planning_clock(13 * 3600 + 55 * 60)
+    assert (
+        send("Notify me in 10 minutes to check mail")
+        == "Check mail\n🔔 Tomorrow, 12:05 AM"
+    )
+
+
+def test_time_typed_choice(tg):
+    send, _, link = tg
+    send(link)
+    assert "AM or" in send("Notify me tomorrow at half past 7 to check mail")
+    assert send("am") == "Check mail\n🔔 Tomorrow, 7:30 AM"

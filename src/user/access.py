@@ -75,6 +75,10 @@ def followup(pending, text):
     if not pending:
         return False
     command = text.casefold().strip(" .!")
+    if pending.get("waiting") == "clock" and command in [
+        v.lower() for v in pending.get("fields", {}).get("choices", [])
+    ]:
+        return True
     if command == "telegram only" and pending["kind"] in (
         "reminder",
         "timetable",

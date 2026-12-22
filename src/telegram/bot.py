@@ -47,6 +47,14 @@ def reply(db, a, result):
         db.commit()
         return ui.Card(result["reply"], [[reports.STATS, ui.HOME]])
     if result.get("awaiting") in ("reminder_details", "tg_details", "wa_details"):
+        if isinstance(data, dict) and data.get("choices"):
+            conv = assistant.conversation(db, a.owner, a.conversation)
+            token = exports.fingerprint(conv.pending)
+            buttons = [
+                (label, f"copy:{method}:{token}")
+                for label, method in zip(data["choices"], ("am", "pm"), strict=True)
+            ]
+            return ui.Card(present(db, a, [result["reply"]]), [buttons])
         return present(db, a, [result["reply"]])
     if (
         result.get("awaiting") == "telegram"
@@ -303,6 +311,16 @@ def process(db, chat, msg, action, now):
                 conv.pending and exports.fingerprint(conv.pending) == key,
                 "This preview changed. Use the latest buttons.",
             )
+            if method in ("am", "pm"):
+                choices = conv.pending.get("fields", {}).get("choices", [])
+                planning.require(len(choices) == 2, "Use the latest time choices.")
+                req = assistant.Message(
+                    message=choices[0 if method == "am" else 1],
+                    conversation_id=a.conversation,
+                    mode="offline",
+                )
+                req._telegram = True
+                return reply(db, a, assistant.respond(req, db, user))
             if method in ("confirm", "cancel"):
                 planning.require(
                     conv.pending["kind"] == "telegram",

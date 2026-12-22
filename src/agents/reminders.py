@@ -75,12 +75,9 @@ def prepare(db, owner, chat, text, now, pending):
         f["quick"] = True
     if f.get("quick"):
         f.setdefault("leads", [0])
-        if (
-            not f.get("day")
-            and f.get("clock")
-            and time.fromisoformat(f["clock"]) > now.time()
-        ):
-            f["day"] = now.date().isoformat()
+        if not f.get("day") and f.get("clock"):
+            tomorrow = time.fromisoformat(f["clock"]) <= now.time()
+            f["day"] = (now.date() + timedelta(days=int(tomorrow))).isoformat()
     elif "leads" not in f:
         f["leads"] = [1440] if birthday else [preferences(db, owner).reminder_minutes]
     context = {k: pending[k] for k in ("id", "etag", "event_id") if k in pending}
@@ -104,11 +101,19 @@ def prepare(db, owner, chat, text, now, pending):
 
     if not f.get("title"):
         return ask("title", "What should I call this event?")
+    if f.get("choices"):
+        morning, evening = f["choices"]
+        return ask("clock", f"Did you mean {morning} or {evening}?")
     if not f.get("day"):
         return ask("day", "Which date? Reply today, tomorrow or YYYY-MM-DD.")
     day = date.fromisoformat(f["day"])
     if not all_day and not f.get("clock"):
-        return ask("clock", "What time does it start?")
+        return ask(
+            "clock",
+            "What time should I remind you?"
+            if f.get("quick")
+            else "What time does it start?",
+        )
 
     def local_time(clock):
         local = datetime.combine(day, time.fromisoformat(clock), now.tzinfo)

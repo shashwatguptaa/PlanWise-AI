@@ -84,6 +84,7 @@ def access_card(user, owner):
         return Card(
             f"👑 PlanWise administrator\n{user.username} · Approved\n\nNo trial limit. Provider rate limits still apply.",
             [
+                [("AI usage · /usage", "admin:usage")],
                 [("Generate code", "admin:code"), ("Manage users", "admin:users")],
                 [HOME],
             ],

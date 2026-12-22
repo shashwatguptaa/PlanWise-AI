@@ -8,7 +8,7 @@ from src.adaptive import delivery, monitor, revisions
 from src.adaptive.engine import Request, Window
 from src.adaptive.models import Revision
 from src.agents import activity_text, documents, reminders
-from src.chat import parser
+from src.chat import language, parser
 from src.planning.service import require
 from src.scheduler import router as schedules
 from src.scheduler.service import naive
@@ -241,7 +241,7 @@ def handle(db, user, chat, body, now, check):
                 db,
                 owner,
                 chat,
-                raw.strip(),
+                language.normalize(raw.strip()),
                 now,
                 pending
                 if kind == details_kind
@@ -251,6 +251,9 @@ def handle(db, user, chat, body, now, check):
                     and (chat.id is None or "poster" in cmd)
                     else {}
                 ),
+                title_key=parser.Provider().GROQ_API_KEY.strip()
+                if body.mode != "offline"
+                else "",
             )
             if chat.pending["kind"] == "reminder_details":
                 chat.pending = {**chat.pending, "kind": details_kind}

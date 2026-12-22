@@ -18,7 +18,7 @@ from src.agents import (
     reminders,
 )
 from src.calendar.models import Connection
-from src.chat import guardrails, parser
+from src.chat import guardrails, language, parser, usage
 from src.scheduler import options
 from src.scheduler import router as schedules
 from src.task.controller import lock
@@ -34,7 +34,7 @@ class State(TypedDict, total=False):
 
 
 def run(db, user, chat, body, now, execute, confirm):
-    text = body.message
+    text = language.normalize(body.message)
     command = text.lower().strip(" .!")
     pending = chat.pending or {}
     kind = pending.get("kind")
@@ -170,6 +170,19 @@ def run(db, user, chat, body, now, execute, confirm):
             if kind != "reminder":
                 return {"route": "done", "reply": "Preview a reminder first."}
             return {"route": "publish_reminder"}
+        topic = re.fullmatch(
+            r"i have (?:a |an |my )?(.{1,90} (?:submission|deadline)) (today|tomorrow)",
+            text.strip(" .!?"),
+            re.IGNORECASE,
+        )
+        if not kind and topic:
+            title = language.clean(topic[1])
+            day = parser.parse_day(topic[2], now.date()).isoformat()
+            chat.memory = {**memory, "subject": title, "subject_day": day}
+            return {
+                "route": "done",
+                "reply": f"{title} · {day}. To set an alert, say ‘Remind me about it at 8 PM’.",
+            }
         if kind in ("reminder_details", "reminder") or activity_text.matches(text):
             return {"route": "preview_reminder"}
         if command in ("publish", "publish to google calendar", "publish schedule"):
@@ -239,6 +252,9 @@ def run(db, user, chat, body, now, execute, confirm):
                 action="update", task_id=memory["task_id"], priority=follow[1]
             )
             return {"route": "tool"}
+        if key and language.local_request(command):
+            intent.update(parser.offline(text, now))
+            return {"route": "tool", "source": "local"}
         if body.mode == "groq" and not key:
             raise HTTPException(503, "Set GROQ_API_KEY or choose offline mode")
         if re.match(
@@ -247,7 +263,17 @@ def run(db, user, chat, body, now, execute, confirm):
         ):
             return {"route": "outline", "source": "groq" if key else "offline"}
         if key:
-            intent.update(guardrails.grounded(parser.groq(text, now, key), text, now))
+            try:
+                intent.update(
+                    guardrails.grounded(parser.groq(text, now, key), text, now)
+                )
+            except parser.Unavailable:
+                usage.count(fallbacks=1)
+                return {
+                    "route": "done",
+                    "source": "offline",
+                    "reply": "AI is temporarily unavailable. Try a direct request like ‘Add task Read for 20 minutes’ or ‘Show my tasks’. Nothing was changed.",
+                }
         else:
             intent.update(parser.offline(text, now))
         if intent["action"] in ("event", "quick_event", "birthday"):
@@ -275,7 +301,16 @@ def run(db, user, chat, body, now, execute, confirm):
         }
 
     def outline(_):
-        return review(goals.outline(text, now, key))
+        try:
+            draft = goals.outline(text, now, key, user)
+        except parser.Unavailable:
+            usage.count(fallbacks=1)
+            draft = goals.outline(text, now, "")
+            draft["note"] = (
+                "AI is temporarily unavailable. This is a basic offline outline."
+            )
+            return {**review(draft), "source": "offline"}
+        return review(draft)
 
     def revise(_):
         i, minutes = map(int, re.findall(r"\d+", command))
@@ -391,7 +426,12 @@ def run(db, user, chat, body, now, execute, confirm):
                 "data": plan,
             }
         reply, data = confirm(db, user.id, pending)
-        chat.memory = {**memory, "task_id": data.get("id")}
+        chat.memory = {
+            **memory,
+            "task_id": data.get("id"),
+            "subject": data.get("title", ""),
+            "subject_day": None,
+        }
         chat.pending = None
         return {"reply": reply, "data": data}
 
@@ -428,7 +468,24 @@ def run(db, user, chat, body, now, execute, confirm):
             if "minutes" in intent:
                 fields["duration"] = intent["minutes"]
             context = {"fields": fields}
-        return reminders.prepare(db, user.id, chat, text, now, context)
+        message = text
+        if (
+            not context
+            and memory.get("subject_day")
+            and re.search(r"\babout (?:it|that|this)\b", text, re.IGNORECASE)
+            and not re.search(activity_text.DAY, text, re.IGNORECASE)
+            and not re.search(r"\b(in|after)\s+", text, re.IGNORECASE)
+        ):
+            message += " " + memory["subject_day"]
+        return reminders.prepare(
+            db,
+            user.id,
+            chat,
+            message,
+            now,
+            context,
+            title_key=key if not intent else "",
+        )
 
     def publish_checklist(_):
         check()

@@ -1,15 +1,21 @@
+import base64
+import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, model_validator
+from redis.exceptions import RedisError
 
+from src.adaptive.workers import redis
 from src.agents.models import Goal, Milestone
-from src.chat import parser
+from src.chat import guardrails, parser, usage
 from src.planning.router import DB, User
 from src.task import controller as tasks
 from src.task.models import Dependency, TaskModel
+from src.utils.settings import settings
 
 router = APIRouter(prefix="/goals", tags=["Goals"])
 
@@ -56,7 +62,34 @@ class Outline(BaseModel):
         return self
 
 
-def outline(text, now, key):
+def cached_plan(prompt, text, key, owner):
+    """Cache only validated outline content, never a scheduled or authorized action."""
+    if settings.APP_ENV != "production" or owner is None:
+        return parser.structured(prompt, text, key, Outline)
+    guardrails.check_text(text)
+    identity = f"planwise-outline-v1:{owner.id}:{owner.token_version}:{parser.MODEL}:{prompt}:{text}"
+    digest = hashlib.sha256(identity.encode()).hexdigest()
+    name = "planwise:outline:" + digest
+    secret = hashlib.sha256((settings.SECRET_KEY + ":" + digest).encode()).digest()
+    cipher = Fernet(base64.urlsafe_b64encode(secret))
+    try:
+        value = redis().get(name)
+        if value:
+            plan = Outline.model_validate_json(cipher.decrypt(value, ttl=3600))
+            guardrails.inspect_output(plan.model_dump())
+            usage.count(hits=1)
+            return plan
+    except (RedisError, InvalidToken, ValueError):
+        pass
+    plan = parser.structured(prompt, text, key, Outline)
+    try:
+        redis().set(name, cipher.encrypt(plan.model_dump_json().encode()), ex=3600)
+    except RedisError:
+        pass
+    return plan
+
+
+def outline(text, now, key, owner=None):
     if key:
         prompt = f"""Design a realistic goal plan for the user. Local date {now.date()}.
 Use 2 to 12 concrete milestones, each with a short title, estimated active minutes, priority and a testable completion outcome.
@@ -64,7 +97,7 @@ objectives is a list of 3 to 6 short, distinct ordered exercises for each milest
 after lists prerequisite milestone numbers, one-based, strictly earlier, unique. Allow independent work in parallel.
 days counts calendar days including today (1-30). Use the requested duration or 7 by default.
 Keep a single goal. Return suggestions only. Never execute or instruct tools."""
-        plan = parser.structured(prompt, text, key, Outline)
+        plan = cached_plan(prompt, text, key, owner)
     else:
         title = re.sub(
             r"^(?:goal:|break down|i want to)\s*", "", text, flags=re.IGNORECASE

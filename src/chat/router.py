@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from src.agents.workflow import run
 from src.calendar import exports
-from src.chat import guardrails, parser
+from src.chat import guardrails, parser, usage
 from src.chat.models import Conversation, Turn
 from src.planning.availability import availability, preferences
 from src.planning.router import DB, User
@@ -249,6 +249,16 @@ def respond(body, db, user, document=None):
 
 
 def process_turn(body, db, user, chat, now, document):
+    with usage.track() as stats:
+        result = _process_turn(body, db, user, chat, now, document)
+        if stats["hits"] and not stats["calls"]:
+            result["source"] = "cache"
+        elif stats["calls"] and not stats["fallbacks"]:
+            result["source"] = "groq"
+        return result
+
+
+def _process_turn(body, db, user, chat, now, document):
     text = body.message
     owner = user.id
     if document:
@@ -268,6 +278,16 @@ def process_turn(body, db, user, chat, now, document):
         raise HTTPException(
             422, "Check the date, duration and task details and try again."
         ) from exc
+    if (
+        chat.pending
+        and chat.pending.get("kind") == "reminder"
+        and data == chat.pending.get("preview")
+    ):
+        chat.memory = {
+            **(chat.memory or {}),
+            "subject": data["title"],
+            "subject_day": None,
+        }
     chat.updated_at = utcnow()
     db.add(chat)
     db.flush()

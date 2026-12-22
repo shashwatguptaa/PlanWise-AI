@@ -21,6 +21,12 @@ BUSY = r"\b(?:meetings?|interview|appointment|calls?|gym|class|conference|presen
 def matches(text):
     if re.match(r"^(?:please )?(?:create|add|make) (?:a )?task\b", text, re.IGNORECASE):
         return False
+    if re.match(
+        r"^(?:please )?(?:don[\x27’]t let me forget|make sure i remember|help me remember)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return True
     if re.search(
         r"\b(?:delete|remove|disable|don't|never|not|cancel)\b", text, re.IGNORECASE
     ):

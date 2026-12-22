@@ -15,7 +15,7 @@ from src.adaptive import revisions
 from src.adaptive.engine import Request, Window
 from src.analytics import telegram as reports
 from src.calendar import exports
-from src.chat import guardrails, parser
+from src.chat import guardrails, parser, usage
 from src.chat import router as assistant
 from src.planning import service as planning
 from src.planning.availability import preferences
@@ -257,6 +257,7 @@ def voice(info, owner):
     planning.require(key, "Configure Groq for voice transcription.")
     guardrails.budget(owner)
     raw = client.download(info)
+    usage.count(calls=1, voice=1)
     try:
         response = httpx.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
@@ -265,6 +266,8 @@ def voice(info, owner):
             files={"file": ("message.ogg", raw, "audio/ogg")},
             timeout=35,
         )
+        if response.status_code == 429:
+            usage.count(limited=1)
         response.raise_for_status()
         transcript = response.json()["text"].strip()
     except (httpx.HTTPError, KeyError, ValueError):
@@ -460,6 +463,12 @@ def process(db, chat, msg, action, now):
         return onboarding.help_card(action[5:])
     if text == "/delivery" or action == "nav:delivery":
         return onboarding.delivery(db, a, now)
+    if text == "/usage" or action == "admin:usage":
+        return (
+            usage.report()
+            if admin
+            else "Usage is only available to the PlanWise owner."
+        )
     if text == "/access" or action == "nav:access":
         return onboarding.access_card(user, admin)
     if action and action.startswith("admin:"):
@@ -592,7 +601,7 @@ def process(db, chat, msg, action, now):
             a.options.get("voice"),
             "Voice is off. Opt in via PlanWise preferences to send audio to Groq.",
         )
-        with access.request_slot(db, user):
+        with access.request_slot(db, user), usage.track():
             return voice(msg["voice"], a.owner)
     mode = a.options.get("mode", "offline")
     if msg.get("photo") or msg.get("document"):

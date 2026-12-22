@@ -2652,18 +2652,31 @@ def test_guardrails_budget(api, monkeypatch):
             },
         ),
     )
-    assert chat(api, "show my tasks")["source"] == "groq"
     assert (
-        api.post("/chat/message", json={"message": "show my tasks"}).status_code == 429
+        chat(api, "Which of my outstanding items need attention?")["source"] == "groq"
     )
-    assert chat(account()[0], "show my tasks")["source"] == "groq"
+    assert (
+        api.post(
+            "/chat/message",
+            json={"message": "Which of my outstanding items need attention?"},
+        ).status_code
+        == 429
+    )
+    assert (
+        chat(account()[0], "Which of my outstanding items need attention?")["source"]
+        == "groq"
+    )
 
     def down():
         raise RedisError()
 
     monkeypatch.setattr(guardrails, "redis", down)
     assert (
-        api.post("/chat/message", json={"message": "show my tasks"}).status_code == 503
+        api.post(
+            "/chat/message",
+            json={"message": "Which of my outstanding items need attention?"},
+        ).status_code
+        == 503
     )
     assert chat(api, "list tasks", mode="offline")["source"] == "offline"
 
@@ -3240,3 +3253,153 @@ def test_telegram_explicit_busy_session(api, tg):
     send(action=sent[-1][2][0][0][1])
     assert sent[-1][2][0][0][0] == "Confirm Telegram"
     assert "Reminder set" in send(action=sent[-1][2][0][0][1])
+
+
+def test_local_language_and_memory(api, planning_clock, monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    monkeypatch.setattr(
+        httpx, "post", lambda *a, **k: pytest.fail("Unnecessary Groq call")
+    )
+    assert chat(api, "Show my tasks", mode="groq")["source"] == "local"
+    result = chat(api, "I need to do a project so remind me about it at 11 30 pm")
+    assert result["data"]["title"] == "Work on project"
+    assert result["data"]["start"].endswith("23:30:00+05:30")
+    assert (
+        chat(api, "Don't let me forget to drink water at 5pm")["data"]["title"]
+        == "Drink water"
+    )
+    assert chat(api, "Remind me to call Kartik")["awaiting"] == "reminder_details"
+    topic = chat(api, "I have a project submission tomorrow")
+    key = topic["conversation_id"]
+    assert "AM or" in chat(api, "Remind me about it at 8", key)["reply"]
+    item = chat(api, "pm", key)["data"]
+    assert item["title"] == "Project submission"
+    assert item["start"].startswith("2031-01-07T20:00")
+    assert chat(api, "Remind me about it at 8")["awaiting"] == "reminder_details"
+
+
+def test_title_only_model(api, planning_clock, monkeypatch):
+    import json
+
+    import httpx
+
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    calls = []
+
+    def mock(url, **kwargs):
+        payload = kwargs["json"]
+        assert payload["max_completion_tokens"] == 256
+        calls.append(payload)
+        title = "Submit DBMS report" if len(calls) == 1 else "Transfer funds"
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"choices": [{"message": {"content": json.dumps({"title": title})}}]},
+        )
+
+    monkeypatch.setattr(httpx, "post", mock)
+    msg = "Remind me to please Submit DBMS report because I need credits at 6 pm"
+    assert chat(api, msg)["data"]["title"] == "Submit DBMS report"
+    assert chat(api, msg)["awaiting"] == "reminder_details"
+    assert chat(api, msg, mode="offline")["awaiting"] == "reminder_details"
+    assert len(calls) == 2
+
+
+def test_groq_limit_offline(api, planning_clock, monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kw: httpx.Response(429, request=httpx.Request("POST", url)),
+    )
+    goal = chat(api, "I want to learn FastAPI in 5 days")
+    assert goal["source"] == "offline" and "offline outline" in goal["reply"]
+    assert chat(api, "Help me sort out my workload")["source"] == "offline"
+    assert not api.get("/tasks").json()
+
+
+def test_owner_usage(api, tg, monkeypatch):
+    from src.chat import usage
+
+    send, _, link = tg
+    send(link)
+    assert "only available" in send("/usage")
+    user = api.get("/user/me").json()
+    monkeypatch.setattr(settings, "TELEGRAM_ADMIN_ID", 10000 + user["id"])
+    monkeypatch.setattr(settings, "TELEGRAM_ADMIN_USERNAME", user["username"])
+
+    class Stats:
+        def hgetall(self, key):
+            return {
+                b"inputs": 1000000,
+                b"cached": 500000,
+                b"outputs": 1000000,
+                b"hits": 3,
+            }
+
+    monkeypatch.setattr(usage, "redis", Stats)
+    text = send("/usage")
+    assert "US$0.490000" in text and "cache · 3" in text
+
+
+def test_private_outline_cache(api, planning_clock, monkeypatch):
+    from datetime import UTC, datetime
+
+    from redis.exceptions import RedisError
+
+    from src.agents import goals
+    from src.user.models import UserModel
+    from src.utils.db import LocalSession
+
+    store = {}
+    calls = []
+
+    class Store:
+        def get(self, k):
+            return store.get(k)
+
+        def set(self, k, v, ex):
+            assert ex == 3600 and b"FastAPI" not in v
+            store[k] = v
+
+    def fake(*args):
+        calls.append(1)
+        return goals.Outline(
+            title="FastAPI",
+            days=3,
+            milestones=[
+                goals.Step(
+                    title="Intro",
+                    minutes=30,
+                    priority="high",
+                    outcome="Build API",
+                    after=[],
+                    objectives=[],
+                )
+            ],
+        )
+
+    other = account()[0]
+    ids = [client.get("/user/me").json()["id"] for client in (api, other)]
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(goals, "redis", Store)
+    monkeypatch.setattr(goals.parser, "structured", fake)
+    with LocalSession() as db:
+        for owner in (ids[0], ids[0], ids[1]):
+            user = db.get(UserModel, owner)
+            assert (
+                goals.outline("Learn FastAPI", datetime.now(UTC), "fake", user)["title"]
+                == "FastAPI"
+            )
+        assert len(calls) == 2
+
+        def down():
+            raise RedisError()
+
+        monkeypatch.setattr(goals, "redis", down)
+        goals.outline("Learn FastAPI", datetime.now(UTC), "fake", user)
+        assert len(calls) == 3

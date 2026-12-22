@@ -10,6 +10,7 @@ from src.agents.activity_text import extract
 from src.calendar import google
 from src.calendar.models import Activity
 from src.calendar.router import connection, times
+from src.chat import language
 from src.planning.availability import preferences, sessions
 from src.planning.models import WorkSession
 from src.planning.router import DB, User
@@ -52,8 +53,16 @@ def manage(db, owner, chat, command, now):
     return prepare(db, owner, chat, match[3].strip(), now, context)
 
 
-def prepare(db, owner, chat, text, now, pending):
+def prepare(db, owner, chat, text, now, pending, *, title_key=""):
     f = extract(text, now, pending.get("fields", {}), pending.get("waiting"))
+    if (
+        f["type"] == "event"
+        and not pending.get("fields", {}).get("title")
+        and f.get("title")
+    ):
+        f["title"] = language.resolve(f, chat.memory or {}, title_key)
+        if not f["title"]:
+            f.pop("title")
     if "id" in pending and pending["fields"]["type"] != f["type"]:
         raise HTTPException(422, "Create a new event to change event type")
     all_day = f["type"] != "event"

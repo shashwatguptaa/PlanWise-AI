@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from fastapi import HTTPException
 
 from src.agents import activity_text, goals, layout, reminders, timetable
-from src.chat import parser
+from src.chat import parser, usage
 from src.planning.availability import preferences
 
 
@@ -235,11 +235,15 @@ def handle(db, user, chat, body, now, check, review):
             body.mode == "groq" and not doc.get("table") and doc["type"] == "timetable"
         )
         if assisted:
-            doc["table"] = {
-                **layout.interpret(doc, now),
-                "exceptions": [],
-                "minutes": lead,
-            }
+            try:
+                doc["table"] = {
+                    **layout.interpret(doc, now),
+                    "exceptions": [],
+                    "minutes": lead,
+                }
+            except parser.Unavailable:
+                usage.count(fallbacks=1)
+                assisted = False
         result = timetable.preview(chat, doc, body.message, now, lead)
         if assisted:
             result["source"] = "groq"
@@ -254,7 +258,12 @@ def handle(db, user, chat, body, now, check, review):
         and re.search("remind|event|calendar|alert|notify|schedule", cmd)
     ) and not cmd.startswith(("confirm", "delete", "edit", "list", "show")):
         assisted = body.mode == "groq" and doc["type"] == "poster"
-        fields = layout.interpret(doc, now) if assisted else poster(doc, cmd, now)
+        try:
+            fields = layout.interpret(doc, now) if assisted else poster(doc, cmd, now)
+        except parser.Unavailable:
+            usage.count(fallbacks=1)
+            assisted = False
+            fields = poster(doc, cmd, now)
         result = reminders.prepare(
             db, user.id, chat, body.message, now, {"fields": fields}
         )
@@ -298,7 +307,15 @@ def handle(db, user, chat, body, now, check, review):
         key = parser.Provider().GROQ_API_KEY.strip() if body.mode == "groq" else ""
         if body.mode == "groq" and not key:
             raise HTTPException(503, "Configure Groq or use offline mode")
-        draft = outline(doc, body.message, now, key)
+        try:
+            draft = outline(doc, body.message, now, key)
+        except parser.Unavailable:
+            usage.count(fallbacks=1)
+            key = ""
+            draft = outline(doc, body.message, now, key)
+            draft["note"] = (
+                "AI is temporarily unavailable. Review this offline outline."
+            )
         draft["document"] = True
         return {**review(draft), "source": "groq" if key else "local"}
     return None

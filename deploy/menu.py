@@ -7,7 +7,9 @@ from src.telegram import client
 COMMANDS = {
     "start": "Welcome and setup",
     "home": "Open your dashboard",
-    "calendar": "Connect Google Calendar",
+    "calendar": "Manage optional Google Calendar sync",
+    "export": "Download a confirmed schedule by ID (.ics)",
+    "add": "Open a session in Google Calendar by ID",
     "today": "See today's plan",
     "week": "Review the week",
     "tasks": "List open tasks",

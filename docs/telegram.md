@@ -99,3 +99,13 @@ There is no required BotFather change. Optionally add these lines to the existin
     verify - Redeem your personal access code
 
 The limit is configured with ASSISTANT_TRIAL_LIMIT (default 4). Existing accounts start at zero counted requests and need their own approval, including the owner's account. The owner can issue their own code even after exhausting the trial. An in-flight request reserves a slot before provider calls. Normal exceptions release it. An abrupt process crash can leave a reservation counted.
+
+## Phase 10.7 · Calendar choices
+
+Request a meeting with a date, start, duration and lead time. If Google is disconnected, **Add to Google Calendar** opens a prefilled editor. Check alerts, busy/free status and any annual repeat, then save in Google. The link contains event details. Keep it private. Opening it does not confirm anything to PlanWise.
+
+- **Preview Telegram reminders** prepares timed alerts. Review and reply **confirm Telegram** to queue them. For an all-day event or birthday, use the calendar options or request a separate timed reminder.
+- **Download calendar (.ics)** sends a private snapshot. Import it once and check your calendar application's alert settings. Timetables expand into individual classes. Excluded dates are omitted. Birthday files carry a yearly repeat.
+- **Connect Google for sync** starts optional authorization. Return to the original conversation and use the appropriate explicit command (confirm reminder, confirm timetable or publish). An unverified Google app warning may appear. Do not publish if you already imported the same items.
+- After confirming local work, use /export 3 for the remaining scheduled sessions of schedule 3. Use /add 12 for a manual editor link to session 12, including when already connected. Session IDs and schedule IDs differ.
+- A changed preview invalidates the old preview download and Telegram buttons. Static links and downloaded files cannot be recalled. The handoff does not track events you save manually.

@@ -310,3 +310,9 @@ See [productivity reports, manual time logging, feedback and CSV export](analyti
 ## Single-host deployment
 
 See [Deployment, health checks and recovery](deployment.md). Run python -m deploy.start from the project root for an isolated instance on port 8012.
+
+## Phase 10.7 · Portable calendar copies
+
+Chat preview responses may include a top-level `calendar` object with connected, telegram (timed preview supported), ics (private relative path), and google_url (manual editor for a single disconnected event). Do not log editor URLs. They contain calendar details. The server generates them without contacting Google.
+
+Authenticated endpoints return a private, non-cacheable text/calendar attachment. GET /schedules/{key}/calendar.ics exports current scheduled members of an owned confirmed proposal. GET /chat/conversations/{key}/calendar.ics resolves the current exportable preview in that conversation. Recheck the current preview after editing it. Neither endpoint publishes events or queues alerts. Both stay behind the private API boundary.

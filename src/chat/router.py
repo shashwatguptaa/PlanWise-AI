@@ -11,6 +11,7 @@ from fastapi import APIRouter, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.agents.workflow import run
+from src.calendar import exports
 from src.chat import guardrails, parser
 from src.chat.models import Conversation, Turn
 from src.planning.availability import availability, preferences
@@ -45,6 +46,12 @@ def conversation(db, owner, key):
     if not row:
         raise HTTPException(404, "Conversation not found")
     return row
+
+
+@router.get("/conversations/{key}/calendar.ics")
+def export_preview(key: int, db: DB, user: User):
+    chat = conversation(db, user.id, key)
+    return exports.download(user.id, exports.preview_items(db, user.id, chat.pending))
 
 
 @router.get("/conversations")
@@ -270,7 +277,8 @@ def process_turn(body, db, user, chat, now, document):
         "awaiting": chat.pending["kind"] if chat.pending else None,
         "data": data,
     }
-    db.add(Turn(conversation_id=chat.id, message=text, reply=reply))
+    exports.choices(db, owner, result, chat.pending)
+    db.add(Turn(conversation_id=chat.id, message=text, reply=result["reply"]))
     db.commit()
     return result
 

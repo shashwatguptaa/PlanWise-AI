@@ -1458,6 +1458,9 @@ def test_timetable_upload(api, planning_clock, provider):
     assert preview["data"]["series"][0]["location"] == "Room 101"
     preview = chat(api, "except 2031-01-20", key)
     assert len(preview["data"]["series"][0]["recurrence"]) == 2
+    exported = api.get(preview["calendar"]["ics"]).content
+    assert b"DTSTART:20310120" not in exported and b"DTSTART:20310113" in exported
+    assert b"LOCATION:Room 101" in exported
     assert not provider["events"]
     assert chat(api, "confirm timetable", key)["data"]["added"] == 3
     assert all(
@@ -2826,3 +2829,112 @@ def test_calendar_browser_feedback(api, tg, provider, monkeypatch):
     assert (
         "reconnected" in api.get(start("/reconnect") + "&code=demo", headers=html).text
     )
+
+
+def test_calendar_manual_copy(api, tg, provider, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from src.telegram import client
+
+    send, sent, link = tg
+    send(link)
+    files = []
+    monkeypatch.setattr(client, "calendar_file", lambda chat, data: files.append(data))
+    result = send("Remind me 15 minutes before my meeting at 2pm today for 30 minutes")
+    assert "not connected" in result
+    buttons = sent[-1][2]
+    assert buttons[-1][0][1] == "calendar:connect"
+    url = client.keyboard(buttons)["inline_keyboard"][1][0]["url"]
+    assert urlsplit(url).netloc == "calendar.google.com"
+    assert parse_qs(urlsplit(url).query)["dates"] == [
+        "20310106T083000Z/20310106T090000Z"
+    ]
+    download = buttons[2][0][1]
+    send(action=download)
+    assert b"TRIGGER:-PT15M" in files[0]
+    assert "tap Save" in send("confirm reminder")
+    assert "Private code" in send(action="calendar:connect")
+    send("30 minutes before")
+    assert "changed" in send(action=download)
+    assert len(files) == 1
+    send(action=sent[-2][2][0][0][1])
+    assert "confirm telegram" in sent[-1][1].lower()
+    assert not provider["events"]
+
+
+def test_schedule_copy(api, tg, provider, monkeypatch):
+    from src.telegram import client
+
+    send, sent, link = tg
+    send(link)
+    files = []
+    monkeypatch.setattr(client, "calendar_file", lambda chat, data: files.append(data))
+    add(api, estimated_duration=100)
+    first = chat(api, "Plan my week")
+    cid = first["conversation_id"]
+    draft = chat(api, "use previous", cid)
+    path = f"/schedules/{draft['data']['id']}/calendar.ics"
+    assert api.get(path).status_code == 409
+    saved = chat(api, "confirm schedule", cid)
+    assert saved["calendar"]["ics"] == path
+    assert not saved["calendar"]["connected"]
+    result = api.get(path)
+    assert result.status_code == 200 and result.headers["content-type"].startswith(
+        "text/calendar"
+    )
+    rows = saved["data"]["sessions"]
+    assert len(rows) > 1 and result.content.count(b"BEGIN:VEVENT") == len(rows)
+    assert result.content.count(b"BEGIN:VALARM") == len(rows)
+    assert account()[0].get(path).status_code == 404
+    assert "Google connection is optional" in chat(api, "publish", cid)["reply"]
+    send(f"/export {draft['data']['id']}")
+    assert files[0].count(b"BEGIN:VEVENT") == len(rows)
+    send(f"/add {rows[0]['session_id']}")
+    assert "eventedit" in sent[-1][2][0][0][1]
+    assert not provider["events"]
+
+
+def test_ics_preview(api, planning_clock, provider):
+    from src.calendar import exports
+
+    result = chat(api, "Rahul's birthday is on 25 December")
+    path = result["calendar"]["ics"]
+    assert "20311225%2F20311226" in result["calendar"]["google_url"]
+    assert not result["calendar"]["telegram"]
+    ics = api.get(path).content
+    assert b"DTEND;VALUE=DATE:20311226" in ics and b"RRULE:FREQ=YEARLY" in ics
+    assert account()[0].get(path).status_code == 404
+    item = {**result["data"], "title": "\u00e9" * 70 + "\r\nEND:VEVENT;,"}
+    file = exports.calendar_file(1, [item])
+    assert all(len(line) <= 75 for line in file.split(b"\r\n"))
+    assert file.count(b"\r\nEND:VEVENT\r\n") == 1
+    assert "\\nEND:VEVENT\\;\\," in file.decode().replace("\r\n ", "")
+    authorize(api)
+    connected = chat(api, "Add an all-day reminder to submit report tomorrow")
+    assert (
+        connected["calendar"]["connected"] and "google_url" not in connected["calendar"]
+    )
+    assert not provider["events"]
+
+
+def test_calendar_schedule_buttons(api, tg, provider, monkeypatch):
+    from src.telegram import client
+
+    send, sent, link = tg
+    send(link)
+    add(api, estimated_duration=30)
+    send("Plan tomorrow")
+    send("use previous")
+    msg = send("confirm schedule")
+    assert "saved locally" in msg
+    buttons = sent[-1][2]
+    assert "calendar.google.com" in buttons[1][0][1]
+    assert buttons[3][0][1] == "calendar:connect"
+    copied = []
+    monkeypatch.setattr(client, "calendar_file", lambda chat, data: copied.append(data))
+    send(action=buttons[2][0][1])
+    assert copied[0].count(b"BEGIN:VEVENT") == 1
+    assert not provider["events"]
+    assert "confirm telegram" in send(action=buttons[0][0][1]).lower()
+    assert "recorded" in send("confirm telegram")
+    assert not provider["events"]

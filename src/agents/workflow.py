@@ -17,6 +17,7 @@ from src.agents import (
     publish,
     reminders,
 )
+from src.calendar.models import Connection
 from src.chat import guardrails, parser
 from src.scheduler import options
 from src.scheduler import router as schedules
@@ -367,6 +368,11 @@ def run(db, user, chat, body, now, execute, confirm):
                 "reply": "Confirm a schedule in this conversation before publishing."
             }
         check()
+        if not db.get(Connection, user.id):
+            return {
+                "reply": "Nothing published.",
+                "data": schedules.response(schedules.get(db, user.id, pending["id"])),
+            }
         result = publish.publish(
             pending["id"], publish.Approval(approved=True), db, user
         )
@@ -397,6 +403,12 @@ def run(db, user, chat, body, now, execute, confirm):
 
     def publish_reminder(_):
         check()
+        if (
+            kind == "reminder"
+            and "id" not in pending
+            and not db.get(Connection, user.id)
+        ):
+            return {"reply": "Nothing published.", "data": pending["preview"]}
         return reminders.publish(db, user.id, chat, pending, now)
 
     def remove_events(_):

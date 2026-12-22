@@ -113,6 +113,13 @@ def agenda(db, user, start_date, days):
     ]
 
 
+@router.get("/{key}/calendar.ics")
+def export_schedule(key: int, db: DB, user: User):
+    from src.calendar import exports
+
+    return exports.download(user.id, exports.schedule(db, user.id, key))
+
+
 @router.get("/{key}")
 def inspect_proposal(key: int, db: DB, user: User):
     return response(get(db, user.id, key))

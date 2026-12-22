@@ -75,6 +75,12 @@ def followup(pending, text):
     if not pending:
         return False
     command = text.casefold().strip(" .!")
+    if command == "telegram only" and pending["kind"] in (
+        "reminder",
+        "timetable",
+        "publish",
+    ):
+        return True
     if command in (
         "confirm",
         "approve",

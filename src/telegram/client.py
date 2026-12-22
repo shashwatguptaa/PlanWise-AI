@@ -95,7 +95,12 @@ def download(info):
 def keyboard(buttons):
     return {
         "inline_keyboard": [
-            [{"text": label, "callback_data": value} for label, value in row]
+            [
+                {"text": label, "url": value}
+                if value.startswith("https://calendar.google.com/calendar/r/eventedit?")
+                else {"text": label, "callback_data": value}
+                for label, value in row
+            ]
             for row in buttons
         ]
     }
@@ -113,6 +118,28 @@ def edit(chat, message_id, text, buttons):
         message_id=message_id,
         text=text[:4000],
         reply_markup=keyboard(buttons),
+    )
+
+
+def calendar_file(chat, content):
+    try:
+        response = httpx.post(
+            f"https://api.telegram.org/bot{config()[0]}/sendDocument",
+            data={
+                "chat_id": str(chat),
+                "caption": "Import once in your calendar app. Check alerts after import. This file will not update automatically. Publishing separately may duplicate events.",
+            },
+            files={"document": ("PlanWise.ics", content, "text/calendar")},
+            timeout=25,
+            trust_env=False,
+        )
+        if response.is_success and response.json().get("ok"):
+            return
+    except (ValueError, httpx.HTTPError):
+        pass
+    raise HTTPException(
+        502,
+        "Calendar file delivery could not be verified. Check the chat before retrying.",
     )
 
 

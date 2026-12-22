@@ -93,3 +93,6 @@ exports/
 *.session
 *.tar.gz
 *.zip
+
+# Local interview study notes
+/Learnable/

@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from src.adaptive import revisions
 from src.adaptive.engine import Request, Window
 from src.analytics import telegram as reports
+from src.calendar import exports
 from src.chat import guardrails, parser
 from src.chat import router as assistant
 from src.planning import service as planning
@@ -66,6 +67,27 @@ def reply(db, a, result):
                 ],
             )
         return ui.Card(text, buttons)
+    if options := result.get("calendar"):
+        conv = assistant.conversation(db, a.owner, a.conversation)
+        token = exports.fingerprint(conv.pending)
+        buttons = []
+        if options["telegram"]:
+            buttons.append([("Preview Telegram reminders", "copy:telegram:" + token)])
+        if options.get("google_url"):
+            buttons.append([("Add to Google Calendar", options["google_url"])])
+        file_key = (
+            f"plan:{data['id']}" if result["awaiting"] == "publish" else "file:" + token
+        )
+        buttons.append([("Download calendar (.ics)", "copy:" + file_key)])
+        if not options["connected"]:
+            buttons.append([("Connect Google for sync", "calendar:connect")])
+        if (
+            result["awaiting"] == "publish"
+            and len(data["sessions"]) > 1
+            and not options["connected"]
+        ):
+            parts[0] += "\nFor one session, send /add followed by its session number."
+        return ui.Card(present(db, a, parts), buttons)
     return present(db, a, parts)
 
 
@@ -228,10 +250,43 @@ def process(db, chat, msg, action, now):
 
         key = action[8:] if action else ("delete" if text == "/delete" else "menu")
         return controls(db, a, user, now, key)
-    if text == "/calendar" or action == "calendar:renew":
+    if text == "/add" or text == "/export":
+        return "Use /add SESSION_ID for a Google link or /export SCHEDULE_ID for a saved plan."
+    if re.fullmatch(r"/add #?\d{1,10}", text):
+        item = exports.session_items(db, a.owner, [int(text.split()[1].lstrip("#"))])[0]
+        return ui.Card(
+            "Review the time and alerts in Google before saving. Manual copies do not sync.",
+            [[("Add to Google Calendar", exports.google_link(item))]],
+        )
+    if re.fullmatch(r"/export #?\d{1,10}", text):
+        action = "copy:plan:" + text.split()[1].lstrip("#")
+    if action and action.startswith("copy:"):
+        _, method, key = action.split(":")
+        if method == "plan" and key.isdecimal():
+            items = exports.schedule(db, a.owner, int(key))
+        else:
+            conv = assistant.conversation(db, a.owner, a.conversation)
+            planning.require(
+                conv.pending and exports.fingerprint(conv.pending) == key,
+                "This preview changed. Use the latest buttons.",
+            )
+            if method == "telegram":
+                req = assistant.Message(
+                    message="Telegram only",
+                    conversation_id=a.conversation,
+                    mode="offline",
+                )
+                return reply(db, a, assistant.respond(req, db, user))
+            planning.require(method == "file", "Unknown calendar action.")
+            items = exports.preview_items(db, a.owner, conv.pending)
+        content = exports.calendar_file(a.owner, items)
+        db.rollback()
+        client.calendar_file(chat, content)
+        return None
+    if text == "/calendar" or action in ("calendar:renew", "calendar:connect"):
         from src.calendar.oauth import Connection, telegram_link
 
-        if not action and db.get(Connection, user.id):
+        if action != "calendar:renew" and db.get(Connection, user.id):
             return ui.Card(
                 "Google Calendar is connected.\nReconnect with the same Google account to keep your event links.",
                 [
@@ -240,7 +295,7 @@ def process(db, chat, msg, action, now):
                     [ui.HOME],
                 ],
             )
-        return telegram_link(db, user, reconnect=bool(action))
+        return telegram_link(db, user, reconnect=action == "calendar:renew")
     if text == "/help" or action == "nav:help":
         return onboarding.help_card("")
     if action and action.startswith("help:"):
@@ -456,7 +511,8 @@ def route(update):
         text = str(exc.detail)
     except (ValueError, IntegrityError):
         text = "Could not use those details. Check the request or try /new."
-    client.send(chat["id"], text)
+    if text is not None:
+        client.send(chat["id"], text)
 
 
 def poll(stop):

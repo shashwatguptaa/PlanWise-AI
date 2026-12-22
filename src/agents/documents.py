@@ -202,6 +202,13 @@ def handle(db, user, chat, body, now, check, review):
         if kind != "timetable":
             return {"reply": "Review a timetable first."}
         check()
+        from src.calendar.models import Connection
+
+        if not db.get(Connection, user.id):
+            return {
+                "reply": "Nothing published. Review your timetable.",
+                "data": {**doc["table"], "series": chat.pending["series"]},
+            }
         return timetable.publish(db, user.id, chat, now)
     if cmd in ("confirm", "yes", "approve") and kind in (
         "timetable",

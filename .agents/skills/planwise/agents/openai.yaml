@@ -1,0 +1,4 @@
+interface:
+  display_name: "PlanWise AI"
+  short_description: "Develop, test and release PlanWise features"
+  default_prompt: "Use $planwise to trace this Telegram issue, fix it and explain the tests."

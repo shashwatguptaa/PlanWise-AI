@@ -1471,6 +1471,31 @@ def test_timetable_upload(api, planning_clock, provider):
     assert chat(api, "confirm timetable", key)["data"]["skipped"] == 3
 
 
+def test_poster_followup(api, planning_clock, provider):
+    import pymupdf
+
+    authorize(api)
+    planning_clock(-1490 * 86400)  # December 2026
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text(
+            (40, 60),
+            "THE\nSTEPWELL\nLong description\n29-31 January, 2027 | Ahmedabad University",
+        )
+        raw = pdf.tobytes()
+    result = attachment(api, "poster.pdf", raw, "review attachment")
+    assert "The Stepwell" in result["reply"]
+    assert "29–31 January 2027" in result["reply"]
+    assert "Ahmedabad University" in result["reply"]
+    assert "Long description" not in result["reply"]
+    key = result["conversation_id"]
+    prompt = chat(api, "Remind about this event a day before", key)
+    assert "28 January 2027" in prompt["reply"]
+    preview = chat(api, "9 am", key)
+    assert preview["data"]["remind_at"].startswith("2027-01-28T09:00")
+    assert preview["data"]["title"] == "The Stepwell"
+    assert not provider["events"]
+
+
 def test_doc_poster(api, planning_clock, provider):
     import io
 
@@ -2007,6 +2032,25 @@ def test_telegram_session_controls(api, tg, planning_clock):
     assert "running" in send(action="resume:" + token)
     assert "completed" in send(action="complete:" + token)
     assert api.get(path).json()["worked_seconds"] == 60
+
+
+def test_telegram_uncaptioned_poster(tg, monkeypatch):
+    import pymupdf
+
+    from src.telegram import client
+
+    send, _, code = tg
+    send(code)
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text(
+            (40, 60), "Festival\nDescription\n29-31 January, 2031"
+        )
+        raw = pdf.tobytes()
+    monkeypatch.setattr(client, "download", lambda info: raw)
+    summary = send(document={"file_name": "poster.pdf", "file_id": "demo"})
+    assert "Festival" in summary and "Description" not in summary
+    assert "28 January 2031" in send("Remind about this event a day before")
+    assert "Festival" in send("9 am")
 
 
 def test_telegram_documents_and_reports(api, tg, monkeypatch):

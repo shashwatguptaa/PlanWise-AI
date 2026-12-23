@@ -15,6 +15,8 @@ def poster(doc, message, now):
     raw = doc["text"]
     lines = [s.strip() for s in raw.splitlines() if s.strip()]
     fields = {"blocking": True, "type": "event"}
+    if len(lines) > 1 and lines[0].lower() == "the" and lines[1].isupper():
+        lines[0] = "The " + lines[1].title()
     venue = re.search(r"(?im)\b(?:venue|location|place|where)\s*[:\-]?\s*([^\n]+)", raw)
     if venue:
         fields["location"] = venue[1].strip()[:350]
@@ -23,7 +25,23 @@ def poster(doc, message, now):
     )[:200]
     raw = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", raw, flags=re.IGNORECASE)
     dates = re.findall(activity_text.NAMED + "|" + timetable.ISO, raw, re.IGNORECASE)
-    if len(set(dates)) == 1:
+    span = re.search(
+        rf"\b(\d{{1,2}})\s*[-–—]\s*(\d{{1,2}}) ({activity_text.MONTH},? \d{{4}})\b"
+        r"(?:[ \t]*\|[ \t]*([^\n]+))?",
+        raw,
+        re.IGNORECASE,
+    )
+    if span and len(dates) == 1:
+        try:
+            first = activity_text.named(f"{span[1]} {span[3]}", now.date())
+            last = activity_text.named(f"{span[2]} {span[3]}", now.date())
+        except ValueError:
+            return fields
+        if first <= last:
+            fields.update(day=first.isoformat(), last_day=last.isoformat())
+            if span[4]:
+                fields.setdefault("location", span[4].strip()[:350])
+    elif len(set(dates)) == 1:
         day = dates[0]
         fields["day"] = (
             date.fromisoformat(day)
@@ -177,6 +195,73 @@ def handle(db, user, chat, body, now, check, review):
         return None
     cmd = body.message.lower().strip(" .!?")
     kind = (chat.pending or {}).get("kind")
+    if cmd == "review attachment":
+        if doc["type"] != "poster":
+            return {
+                "reply": f"I read your {doc['type']}. What would you like to do with it?"
+            }
+        fields = poster(doc, cmd, now)
+        if not fields.get("day"):
+            return {
+                "reply": "I read the file but couldn't identify one event date. What date should I use?"
+            }
+        start = date.fromisoformat(fields["day"])
+        when = start.strftime("%d %B %Y")
+        if fields.get("last_day"):
+            when = f"{start.day}–" + date.fromisoformat(fields["last_day"]).strftime(
+                "%d %B %Y"
+            )
+        if fields.get("clock"):
+            when += " · " + fields["clock"]
+        parts = [fields["title"], when, fields.get("location")]
+        return {
+            "reply": "\n".join(filter(None, parts))
+            + "\n\nWould you like a reminder? Try “Remind me a day before”."
+        }
+    if (
+        doc["type"] == "poster"
+        and kind is None
+        and re.fullmatch(
+            r"(?:remind|notify)(?: me)?(?: (?:about|for) (?:this event|the event|it|this))? (a|one|\d+) days? before(?: at (.+))?",
+            cmd,
+        )
+    ):
+        fields = poster(doc, cmd, now)
+        if not fields.get("day"):
+            return {
+                "reply": "I couldn't identify the event date. Please include it in your reminder."
+            }
+        count = re.search(r"(\d+) days? before", cmd)
+        days = int(count[1]) if count else 1
+        if not 1 <= days <= 28:
+            return {"reply": "Choose 1 to 28 days before the event."}
+        alert = date.fromisoformat(fields["day"]) - timedelta(days=days)
+        if alert < now.date():
+            return {
+                "reply": "That reminder date has already passed. Please choose a future date."
+            }
+        quick = {
+            "type": "event",
+            "title": fields["title"],
+            "day": alert.isoformat(),
+            "quick": True,
+            "blocking": False,
+        }
+        if fields.get("location"):
+            quick["location"] = fields["location"]
+        clock = cmd.partition(" before at ")[2] or fields.get("clock")
+        if not clock:
+            chat.pending = {
+                "kind": "reminder_details",
+                "fields": quick,
+                "waiting": "clock",
+            }
+            return {
+                "reply": f"What time on {alert:%d %B %Y} should I remind you about {quick['title']}?"
+            }
+        return reminders.prepare(
+            db, user.id, chat, clock, now, {"fields": quick, "waiting": "clock"}
+        )
     if "google task" in cmd:
         return None
     if cmd == "show document":

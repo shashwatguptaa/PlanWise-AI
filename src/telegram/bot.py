@@ -608,7 +608,7 @@ def process(db, chat, msg, action, now):
         access.check(user)
         info = msg["photo"][-1] if msg.get("photo") else msg["document"]
         name = "photo.jpg" if msg.get("photo") else info.get("file_name", "upload")
-        caption = msg.get("caption") or "show document"
+        caption = (msg.get("caption") or "").strip() or "review attachment"
         if mode == "groq" and len(caption) > 2000:
             return "Shorten your caption first."
         data = client.download(info)

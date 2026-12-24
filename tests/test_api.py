@@ -1471,6 +1471,32 @@ def test_timetable_upload(api, planning_clock, provider):
     assert chat(api, "confirm timetable", key)["data"]["skipped"] == 3
 
 
+@pytest.mark.parametrize("with_poster", [False, True])
+def test_noon_reminder_independent_of_poster(api, planning_clock, with_poster):
+    from datetime import datetime
+
+    import pymupdf
+
+    # 10:31 AM in Asia/Kolkata
+    planning_clock(
+        (datetime(2026, 12, 24, 5, 1) - datetime(2031, 1, 6, 4, 30)).total_seconds()
+    )
+    key = None
+    if with_poster:
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text(
+                (40, 60), "Festival\n29-31 January, 2027 | University"
+            )
+            key = attachment(api, "poster.pdf", pdf.tobytes(), "show document")[
+                "conversation_id"
+            ]
+    preview = chat(api, "Remind me to water plants at 12pm today", key)
+    assert preview["awaiting"] == "reminder"
+    assert preview["data"]["title"] == "Water plants"
+    assert preview["data"]["remind_at"] == "2026-12-24T12:00:00+05:30"
+    assert not preview["data"].get("location")
+
+
 def test_poster_followup(api, planning_clock, provider):
     import pymupdf
 

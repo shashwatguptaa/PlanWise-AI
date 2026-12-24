@@ -338,9 +338,19 @@ def handle(db, user, chat, body, now, check, review):
         return None
     if (
         (chat.id is None and doc["type"] == "poster")
-        or "poster" in cmd
+        or re.search(r"\b(?:this|the|that|uploaded) poster\b", cmd)
         or doc["type"] == "poster"
-        and re.search("remind|event|calendar|alert|notify|schedule", cmd)
+        and re.search(
+            r"\b(?:remind|reminder|event|calendar|alert|notify|schedule|poster)\b", cmd
+        )
+        and re.search(
+            r"\b(?:this|that|the) (?:event|festival|poster)\b"
+            r"|^(?:remind|notify|alert)(?: me)? (?:about |for )?(?:it|this|that|the event)\b"
+            r"|^(?:remind|notify|alert)(?: me)? \d+ (?:minutes?|hours?|days?) before\b"
+            r"|^(?:add|schedule) (?:it|this|that) (?:to|on) (?:my |google )?calendar\b"
+            r"|^poster$",
+            cmd,
+        )
     ) and not cmd.startswith(("confirm", "delete", "edit", "list", "show")):
         assisted = body.mode == "groq" and doc["type"] == "poster"
         try:

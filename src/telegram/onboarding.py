@@ -26,7 +26,13 @@ def register(db, chat, sender, now):
         )
         db.add(user)
         db.flush()
-    account = Account(owner=user.id, bot=client.bot_id(), chat=str(chat), linked=now)
+    account = Account(
+        owner=user.id,
+        bot=client.bot_id(),
+        chat=str(chat),
+        linked=now,
+        options={"mode": "auto"},
+    )
     db.add(account)
     db.commit()
     return account
@@ -45,11 +51,16 @@ def approve_owner(db, account, user):
     return owner
 
 
-def welcome(user):
+def welcome(user, mode):
     name = (user.name.split() or ["Planner"])[0][:30]
     return Card(
         f"👋 Welcome to PlanWise, {name}!\nYour Telegram account is linked.\n\n"
-        "What would you like to plan?\nTry “Help me learn Docker in 7 days.”",
+        "What would you like to plan?\nTry “Interview tomorrow”."
+        + (
+            "\n\nComplex text requests may go to Groq. Choose offline chat in /settings."
+            if mode == "auto"
+            else ""
+        ),
         [
             [("📅 My day", "ui:day:0"), ("🎯 My goals", "stats:goals")],
             [("📋 My tasks", "ui:tasks"), ("📊 Analytics", "stats:stats")],

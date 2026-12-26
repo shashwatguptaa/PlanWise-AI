@@ -402,7 +402,7 @@ def settings(a):
     text = f"Preferences\n\nResponse style · {style(a).title()}\nReminders · {'On' if a.enabled else 'Off'}\nReports at {a.options.get('hour', 8):02}:00 local time\nChat · {a.options.get('mode', 'offline')}"
     mode = (
         ("Use offline chat", "ui:offline")
-        if a.options.get("mode") == "groq"
+        if a.options.get("mode") in ("auto", "groq")
         else ("Send planning requests to Groq", "ui:groq")
     )
     return Card(
@@ -410,6 +410,11 @@ def settings(a):
         [
             [(f"Reminder delivery · {delivery}", "ui:delivery")],
             [mode],
+            *(
+                [[("Auto · Groq for complex text", "ui:auto")]]
+                if a.options.get("mode") != "auto"
+                else []
+            ),
             *([] if a.enabled else [[("Enable reminders", "ui:resumealerts")]]),
             [(s.title(), f"ui:style:{s}") for s in STYLES],
             [

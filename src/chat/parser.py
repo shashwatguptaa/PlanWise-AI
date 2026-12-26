@@ -236,6 +236,11 @@ def offline(text, now):
             "title": " ".join(title.strip(" ,").split()),
             **fields,
         }
+    if re.search(r"\b(interview|appointment|meeting|exam)\b", low):
+        return {
+            "action": "clarify",
+            "question": "Which event and date should I use? Try “Interview tomorrow”.",
+        }
     return {
         "action": "clarify",
         "question": "Try 'Add revise SQL for 45 minutes', 'Show my tasks', 'When am I free tomorrow?' or 'Plan my week'.",

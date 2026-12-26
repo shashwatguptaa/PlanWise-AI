@@ -54,7 +54,15 @@ def manage(db, owner, chat, command, now):
 
 
 def prepare(db, owner, chat, text, now, pending, *, title_key=""):
-    f = extract(text, now, pending.get("fields", {}), pending.get("waiting"))
+    previous = pending.get("fields", {})
+    if (
+        pending.get("waiting") == "clock"
+        and previous.get("suggested_time")
+        and text.lower().strip(" .!") == "yes"
+    ):
+        text = previous["suggested_time"]
+    f = extract(text, now, previous, pending.get("waiting"))
+    f.pop("suggested_time", None)
     if (
         f["type"] == "event"
         and not pending.get("fields", {}).get("title")
@@ -118,6 +126,11 @@ def prepare(db, owner, chat, text, now, pending, *, title_key=""):
         return ask("title", "What should I call this event?")
     if f.get("choices"):
         morning, evening = f["choices"]
+        if "interview" in f["title"].lower() and 1 <= int(evening.split(":")[0]) <= 6:
+            f["suggested_time"] = evening
+            return ask(
+                "clock", f"Did you mean {evening}? Reply yes or give another time."
+            )
         return ask("clock", f"Did you mean {morning} or {evening}?")
     if not f.get("day"):
         return ask("day", "Which date? Reply today, tomorrow or YYYY-MM-DD.")
@@ -127,6 +140,8 @@ def prepare(db, owner, chat, text, now, pending, *, title_key=""):
             "clock",
             "What time should I remind you?"
             if f.get("quick")
+            else "What time is your interview?"
+            if f["title"].lower() == "interview"
             else "What time does it start?",
         )
 

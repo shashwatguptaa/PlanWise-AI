@@ -16,7 +16,7 @@ from src.telegram.models import Account
 
 
 def menu(db, a, user, now, key):
-    if key in ("groq", "offline", "resumealerts"):
+    if key in ("groq", "auto", "offline", "resumealerts"):
         if key == "resumealerts":
             a.enabled = True
         else:

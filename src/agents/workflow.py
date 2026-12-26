@@ -38,6 +38,8 @@ def run(db, user, chat, body, now, execute, confirm):
     command = text.lower().strip(" .!")
     pending = chat.pending or {}
     kind = pending.get("kind")
+    if not kind:
+        text = activity_text.short_event(text)
     key = parser.Provider().GROQ_API_KEY.strip() if body.mode != "offline" else ""
     graph = StateGraph(State)
     intent = {}

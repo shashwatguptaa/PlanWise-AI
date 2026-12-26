@@ -1938,6 +1938,59 @@ def test_privacy_linked_account(tg, api, provider):
     assert api.get("/user/me").status_code == 401
 
 
+def test_auto_text_fallback_and_offline_preference(tg, monkeypatch):
+    from src.chat import parser
+
+    calls = []
+
+    def unavailable(text, now, key):
+        calls.append(text)
+        raise parser.Unavailable(503)
+
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    monkeypatch.setattr(parser, "groq", unavailable)
+    send, _, _ = tg
+    send("/start")
+    send("Show my tasks")
+    question = "Which of my outstanding items need attention?"
+    assert "temporarily unavailable" in send(question)
+    send(action="ui:offline")
+    send(question)
+    assert calls == [question]
+
+
+def test_delayed_signup_and_short_interview(tg, monkeypatch):
+    from src.chat import parser
+
+    monkeypatch.setattr(settings, "ASSISTANT_TRIAL_LIMIT", 4)
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    send, _, _ = tg
+    monkeypatch.setattr(parser, "groq", lambda *args: pytest.fail("Unexpected AI call"))
+    assert "Groq" in send("/start", date=1925440190)
+    assert "predates" in send("hi", date=1)
+    for greeting in ("hi", "Hello!", "hey"):
+        assert "Hello" in send(greeting)
+    assert "4 of 4" in send("/access")
+    assert "interview" in send("interview tom").lower()
+    assert "4:00 PM" in send("4")
+    assert "end" in send("yes")
+    assert "before" in send("45 minutes")
+    assert "offline" in send(action="ui:offline")
+    assert "Groq" not in send("/start")
+    assert "auto" in send(action="ui:auto")
+
+
+@pytest.mark.parametrize("day", ["tom", "tmr", "tmrw", "tomorrow"])
+def test_short_interview_day(api, planning_clock, day):
+    result = chat(api, f"interview {day}")
+    assert result["data"]["day"] == "2031-01-07"
+    assert result["data"]["title"] == "Interview"
+    assert "time" in result["reply"]
+    assert (
+        chat(api, "Remind me to call Tom today at 3 PM")["data"]["title"] == "Call Tom"
+    )
+
+
 def test_native_onboarding(tg, monkeypatch):
     send, sent, _ = tg
     monkeypatch.setattr(settings, "ASSISTANT_TRIAL_LIMIT", 4)

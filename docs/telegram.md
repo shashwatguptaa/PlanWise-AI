@@ -15,7 +15,7 @@ username must match. /access opens the approval controls. Give the selected user
 their one-time code privately. They redeem it with /verify followed by the code.
 Owner approval removes the assistant trial cap only. Provider rate limits remain.
 
-/help groups commands by topic. /settings switches between offline and Groq
+/help groups commands by topic. /settings switches between offline, auto and Groq
 chat and can re-enable alerts. /delivery shows five recent reminders. Accepted
 means Telegram acknowledged the message. Device notification banners depend
 on chat and phone settings. /test queues a Telegram-only reminder after one minute.
@@ -59,6 +59,8 @@ In PUT /integrations/telegram/preferences supply the fields you want to change. 
   "mode": "offline"
 }
 ```
+
+New direct Telegram registrations start in auto mode. Greetings and short events like “interview tmrw” run locally. Complex text requests may use Groq when configured. Auto keeps attachments local. Existing linked accounts retain their settings. Use /settings to switch modes.
 
 Offline mode uses the local parser. To use the configured Groq account for natural language and document interpretation set mode to groq. To transcribe voice notes set voice to true. This sends audio to Groq and returns a transcript for review. Send the corrected text to issue a command. External service limits and charges may apply. Telegram bot chats are not end-to-end encrypted. Avoid sending sensitive files.
 

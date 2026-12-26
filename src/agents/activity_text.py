@@ -18,6 +18,22 @@ LEADS = rf"\b(?:before\s+{DURATION}|{DURATION}(?:(?:,\s*(?:and\s+)?|\s+and\s+){D
 BUSY = r"\b(?:meetings?|interview|appointment|calls?|gym|class|conference|presentation|session|workshop|lunch|dinner|exam|flight|webinar)\b"
 
 
+def short_event(text):
+    """Expand shorthand only in event phrases so 'call Tom' stays intact."""
+    match = re.fullmatch(
+        r"(?:my |an? )?((?:job |technical |team |doctor['’]s )?(?:interview|meeting|appointment|exam|class|workshop|presentation))"
+        r"(?: (today|tomorrow|tom|tmr|tmrw))?((?: at \d{1,2}(?::\d{2})?(?:\s*[ap]m)?)?)",
+        text.strip(" .!?"),
+        re.IGNORECASE,
+    )
+    if not match:
+        return text
+    event, day, clock = match.groups()
+    if day and day.lower() in ("tom", "tmr", "tmrw"):
+        day = "tomorrow"
+    return "I have " + event + (" " + day if day else "") + clock
+
+
 def matches(text):
     if re.match(r"^(?:please )?(?:create|add|make) (?:a )?task\b", text, re.IGNORECASE):
         return False

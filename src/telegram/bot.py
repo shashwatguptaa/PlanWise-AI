@@ -281,6 +281,7 @@ def voice(info, owner):
 
 def process(db, chat, msg, action, now):
     text = msg.get("text", "").strip()
+    first_start = False
     if not action and text.startswith("/start "):
         if not service.link(db, chat, text.split(maxsplit=1)[1], now):
             return (
@@ -292,12 +293,14 @@ def process(db, chat, msg, action, now):
         if chat == settings.TELEGRAM_ADMIN_ID:
             return "Owner account: sign in to PlanWise and use your private link."
         a = onboarding.register(db, chat, msg.get("from", {}), now)
+        first_start = True
     if not a:
         return (
             "Sign in with /start or open your existing PlanWise account's private link."
         )
     if (
         msg.get("date")
+        and not first_start
         and not action
         and msg["date"] < planning.utc(a.linked).timestamp() - 1
     ):
@@ -307,7 +310,11 @@ def process(db, chat, msg, action, now):
     if action:
         text = ""
     if text == "/start":
-        return onboarding.welcome(user)
+        return onboarding.welcome(user, a.options.get("mode", "offline"))
+    if not (
+        msg.get("photo") or msg.get("document") or msg.get("voice")
+    ) and re.fullmatch(r"(?:hi|hello|hey)(?: planwise)?[.!?]*", text, re.IGNORECASE):
+        return "👋 Hello! What would you like to plan today?"
     if text in ("/privacy", "/delete") or (action and action.startswith("privacy:")):
         from src.telegram.privacy import controls
 
@@ -605,6 +612,8 @@ def process(db, chat, msg, action, now):
             return voice(msg["voice"], a.owner)
     mode = a.options.get("mode", "offline")
     if msg.get("photo") or msg.get("document"):
+        if mode == "auto":
+            mode = "offline"
         access.check(user)
         info = msg["photo"][-1] if msg.get("photo") else msg["document"]
         name = "photo.jpg" if msg.get("photo") else info.get("file_name", "upload")
